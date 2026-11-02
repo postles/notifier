@@ -4,7 +4,7 @@ Typed push notifications for APNs, FCM HTTP v1, Web Push and Amazon ADM. It talk
 
 Requires Node 24 or later.
 
-> The platform adapters are not built yet. Until they land, every target resolves as `rejected` with reason `not_configured`.
+> APNs and FCM are supported. The Web Push and ADM adapters are not built yet; until they land, those targets resolve as `rejected` with reason `not_configured`.
 
 ## Usage
 
@@ -13,7 +13,7 @@ import { apns, createPushClient, fcm, web } from "@postles/notifier"
 
 const push = createPushClient({
   apns: { teamId, keyId, key: apnsKeyPem, topic: "com.example.app" },
-  fcm: { serviceAccount: { projectId, clientEmail, privateKey } },
+  fcm: { projectId, clientEmail, privateKey },
   web: { vapid: { subject: "mailto:ops@example.com", publicKey, privateKey } },
   hooks: { onResult: (result) => log(result) },
 })
@@ -58,9 +58,26 @@ Each result has a `status`:
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
 
-For FCM, `serviceAccount` also takes the service account JSON file from the Firebase console, parsed or as a string. A malformed account throws `FcmCredentialError` when the client is created; an account Google refuses gives `auth_error` results. `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification.
-
 `reason` is a typed union of the real APNs reasons, FCM error codes, Web Push and ADM errors, plus the transport reasons above.
+
+## APNs
+
+- **Credentials**: `teamId`, `keyId` and the `.p8` contents as `key`, with real or escaped (`\n`) line breaks. A malformed value throws `ApnsCredentialError` when the client is created, and its `field` names the one to fix. `production: true` sends to `api.push.apple.com`, otherwise the sandbox.
+- **Connections**: one HTTP/2 connection per team and environment, shared by every client. The provider token is signed once and refreshed after 50 minutes, or once straight away if APNs answers `ExpiredProviderToken`.
+- **Push types**: `apns(token, { pushType })` takes `alert`, `background`, `voip`, `liveactivity`, `location`, `complication`, `fileprovider`, `mdm` or `pushtotalk`. Without one, a message with `apns.liveActivity` is sent as `liveactivity`, a message with nothing to show as `background`, and anything else as `alert`. The topic suffix Apple requires for each type is added to `topic` for you.
+- **Headers**: `priority: "normal"` and background pushes use `apns-priority: 5`, everything else `10`. `ttl` sets `apns-expiration` (`0` means deliver now or never), and `collapseKey` sets `apns-collapse-id`, at most 64 bytes.
+- **Live Activities**: set `apns.liveActivity` to `{ event: "start", attributesType, attributes, contentState }`, `{ event: "update", contentState }` or `{ event: "end" }`, with optional `timestamp`, `staleDate` and `dismissalDate` in Unix seconds.
+- **Payload size**: a payload over 4096 bytes (5120 for VoIP) throws `PayloadTooLargeError` with its `size` and `limit` before anything is sent.
+
+To send one real push to a sandbox device, set `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_KEY_FILE` (path to the `.p8`) and `APNS_TOPIC`, then run `pnpm example:apns --token <device token>`. `pnpm bench:apns` sends 10,000 pushes to a local HTTP/2 server and prints the throughput.
+
+## FCM
+
+- **Credentials**: `projectId`, `clientEmail` and `privateKey` from the Firebase service account JSON (`project_id`, `client_email`, `private_key`), with real or escaped (`\n`) line breaks. A malformed key throws `FcmCredentialError` when the client is created; an account Google refuses gives `auth_error` results.
+- **Connections**: one HTTP/2 connection, with as many sends in flight as FCM allows. The OAuth access token is cached until 5 minutes before it expires, and concurrent sends share one refresh.
+- **Delivery**: `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification. `fcm.webpush` and `fcm.apns` are sent as is.
+
+To send one real push, set `FCM_SERVICE_ACCOUNT_FILE` to the service account JSON file, then run `pnpm example:fcm --token <device token>`. `pnpm bench:fcm` sends 10,000 pushes to a local HTTP/2 server and prints the throughput.
 
 ## Testing your code
 

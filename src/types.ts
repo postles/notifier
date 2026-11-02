@@ -46,6 +46,31 @@ export type Platform = PushTarget["platform"]
 
 export type RawPayload = Record<string, unknown>
 
+export type ApnsLiveActivity =
+  | {
+      event: "start"
+      attributesType: string
+      attributes: Record<string, unknown>
+      contentState: Record<string, unknown>
+      /** Unix seconds; defaults to the time of the send. */
+      timestamp?: number
+      staleDate?: number
+      dismissalDate?: number
+    }
+  | {
+      event: "update"
+      contentState: Record<string, unknown>
+      timestamp?: number
+      staleDate?: number
+      dismissalDate?: number
+    }
+  | {
+      event: "end"
+      contentState?: Record<string, unknown>
+      timestamp?: number
+      dismissalDate?: number
+    }
+
 export interface ApnsOverrides {
   subtitle?: string
   interruptionLevel?: "passive" | "active" | "time-sensitive" | "critical"
@@ -53,7 +78,9 @@ export interface ApnsOverrides {
   mutableContent?: boolean
   contentAvailable?: boolean
   targetContentId?: string
-  /** Merged into the top level of the APNs JSON payload. */
+  /** Sent with the `liveactivity` push type, which is the default when this is set. */
+  liveActivity?: ApnsLiveActivity
+  /** Merged into the APNs JSON payload last, objects merged key by key. */
   raw?: RawPayload
 }
 
@@ -68,7 +95,7 @@ export interface FcmOverrides {
   webpush?: RawPayload
   /** Sent as the FCM `apns` block. */
   apns?: RawPayload
-  /** Merged into the FCM HTTP v1 `message` object. */
+  /** Merged into the FCM HTTP v1 `message` object last, objects merged key by key. */
   raw?: RawPayload
 }
 
@@ -205,28 +232,17 @@ export interface ApnsConfig {
   keyId: string
   /** The `.p8` signing key as PEM; escaped `\n` line breaks are accepted. */
   key: string
+  /** The app's bundle ID; a target's `topic` overrides it, and push-type suffixes are added for you. */
   topic?: string
+  /** Sends to `api.push.apple.com` when true, else to the sandbox. */
   production?: boolean
 }
 
-export interface FcmServiceAccount {
+export interface FcmConfig {
   projectId: string
   clientEmail: string
   /** The service account private key as PEM; escaped `\n` line breaks are accepted. */
   privateKey: string
-}
-
-/** The service account JSON file as downloaded from the Firebase console. */
-export interface FcmServiceAccountJson {
-  project_id: string
-  client_email: string
-  private_key: string
-  [field: string]: unknown
-}
-
-export interface FcmConfig {
-  /** The fields, the parsed JSON file, or the JSON file's contents as a string. */
-  serviceAccount: FcmServiceAccount | FcmServiceAccountJson | string
 }
 
 export interface WebConfig {

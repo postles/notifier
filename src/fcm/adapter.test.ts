@@ -25,10 +25,10 @@ interface Received {
 
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const pem = String(privateKey.export({ type: "pkcs8", format: "pem" }))
-const serviceAccount = {
-  project_id: "demo-project",
-  client_email: "sender@demo-project.iam.gserviceaccount.com",
-  private_key: pem.replace(/\n/g, "\\n"),
+const config = {
+  projectId: "demo-project",
+  clientEmail: "sender@demo-project.iam.gserviceaccount.com",
+  privateKey: pem.replace(/\n/g, "\\n"),
 }
 const target: FcmTarget = { platform: "fcm", token: "device-1" }
 
@@ -61,15 +61,12 @@ async function startFcm(
       stream.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
     })
   })
-  adapter = createFcmAdapter(
-    { serviceAccount },
-    {
-      ...options,
-      connect: { ca: server.ca },
-      fcmOrigin: server.origin,
-      tokenUrl: `${server.origin}/token`,
-    },
-  )
+  adapter = createFcmAdapter(config, {
+    ...options,
+    connect: { ca: server.ca },
+    fcmOrigin: server.origin,
+    tokenUrl: `${server.origin}/token`,
+  })
   return { adapter, received }
 }
 
@@ -138,7 +135,7 @@ describe("createFcmAdapter", () => {
       "urn:ietf:params:oauth:grant-type:jwt-bearer",
     )
     expect(claims).toMatchObject({
-      iss: serviceAccount.client_email,
+      iss: config.clientEmail,
       scope: "https://www.googleapis.com/auth/firebase.messaging",
       aud: `${server?.origin}/token`,
     })
@@ -154,9 +151,7 @@ describe("createFcmAdapter", () => {
 
     expect(result).toEqual({ status: "auth_error", target })
     expect(() =>
-      createFcmAdapter({
-        serviceAccount: { ...serviceAccount, private_key: "not a key" },
-      }),
+      createFcmAdapter({ ...config, privateKey: "not a key" }),
     ).toThrow(FcmCredentialError)
   })
 

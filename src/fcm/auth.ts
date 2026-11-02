@@ -2,8 +2,7 @@ import { type KeyObject } from "node:crypto"
 
 import { type Http2Client } from "../http2"
 import { signJwt, toPrivateKey } from "../jwt"
-import { type FcmConfig, type FcmServiceAccount } from "../types"
-import { isRecord, parseJson, retryAfterSeconds } from "./response"
+import { parseJson, retryAfterSeconds } from "./response"
 
 export const TOKEN_URL = "https://oauth2.googleapis.com/token"
 
@@ -28,56 +27,21 @@ export class TokenEndpointUnavailable extends Error {
   }
 }
 
-export interface ServiceAccountKey extends FcmServiceAccount {
-  key: KeyObject
-}
-
-export function readServiceAccount(
-  serviceAccount: FcmConfig["serviceAccount"],
-): ServiceAccountKey {
-  let fields: unknown = serviceAccount
-  if (typeof serviceAccount === "string") {
-    try {
-      fields = JSON.parse(serviceAccount)
-    } catch (error) {
-      throw new FcmCredentialError("Service account JSON is not valid JSON", {
-        cause: error,
-      })
-    }
-  }
-  if (!isRecord(fields)) {
-    throw new FcmCredentialError("Service account must be an object")
-  }
-  const projectId = fields.projectId ?? fields.project_id
-  const clientEmail = fields.clientEmail ?? fields.client_email
-  const privateKey = fields.privateKey ?? fields.private_key
-  if (
-    typeof projectId !== "string" ||
-    typeof clientEmail !== "string" ||
-    typeof privateKey !== "string"
-  ) {
-    throw new FcmCredentialError(
-      "Service account needs a project id, client email and private key",
-    )
-  }
-
+export function signingKey(privateKey: string): KeyObject {
   let key: KeyObject
   try {
     key = toPrivateKey(privateKey)
   } catch (error) {
-    throw new FcmCredentialError(
-      "Service account private key is not a PEM key",
-      {
-        cause: error,
-      },
-    )
+    throw new FcmCredentialError("privateKey is not a PEM key", {
+      cause: error,
+    })
   }
   if (key.asymmetricKeyType !== "rsa") {
     throw new FcmCredentialError(
-      `Service account private key must be RSA, got "${key.asymmetricKeyType}"`,
+      `privateKey must be RSA, got "${key.asymmetricKeyType}"`,
     )
   }
-  return { projectId, clientEmail, privateKey, key }
+  return key
 }
 
 /** Caches one OAuth access token and shares a single refresh between concurrent callers. */
@@ -86,7 +50,8 @@ export class AccessTokens {
   private pending?: Promise<string>
 
   constructor(
-    private readonly account: ServiceAccountKey,
+    private readonly clientEmail: string,
+    private readonly key: KeyObject,
     private readonly http: Http2Client,
     private readonly tokenUrl: string,
     private readonly now: () => number,
@@ -110,9 +75,9 @@ export class AccessTokens {
     const issuedAt = Math.floor(this.now() / 1000)
     const assertion = signJwt({
       algorithm: "RS256",
-      key: this.account.key,
+      key: this.key,
       claims: {
-        iss: this.account.clientEmail,
+        iss: this.clientEmail,
         scope: SCOPE,
         aud: this.tokenUrl,
         iat: issuedAt,

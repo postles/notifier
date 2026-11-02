@@ -47,10 +47,12 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "bench:fcm": "tsup bench/fcm.ts --no-config --format esm --out-dir .scripts --silent && node .scripts/fcm.js",
-    "example:fcm": "tsup examples/fcm.ts --no-config --format esm --out-dir .scripts --silent && node .scripts/fcm.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "bench:apns": "tsup bench/apns.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/apns.js",
+    "example:apns": "tsup examples/apns.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/apns.js",
+    "bench:fcm": "tsup bench/fcm.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/fcm.js",
+    "example:fcm": "tsup examples/fcm.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/fcm.js",
     "prepublishOnly": "pnpm build"
   },
   "keywords": [

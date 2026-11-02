@@ -23,11 +23,9 @@ const server = await startFakeHttp2Server((stream, headers) => {
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const adapter = createFcmAdapter(
   {
-    serviceAccount: {
-      projectId: "bench",
-      clientEmail: "bench@bench.iam.gserviceaccount.com",
-      privateKey: String(privateKey.export({ type: "pkcs8", format: "pem" })),
-    },
+    projectId: "bench",
+    clientEmail: "bench@bench.iam.gserviceaccount.com",
+    privateKey: String(privateKey.export({ type: "pkcs8", format: "pem" })),
   },
   {
     connect: { ca: server.ca },

@@ -6,7 +6,7 @@ import { type FcmConfig, type FcmTarget } from "../types"
 import {
   AccessTokens,
   FcmCredentialError,
-  readServiceAccount,
+  signingKey,
   TOKEN_URL,
   TokenEndpointUnavailable,
 } from "./auth"
@@ -23,21 +23,22 @@ export interface FcmAdapterOptions {
   now?: () => number
 }
 
-/** Throws `FcmCredentialError` when the service account is malformed. */
+/** Throws `FcmCredentialError` when `privateKey` is not an RSA PEM key. */
 export function createFcmAdapter(
   config: FcmConfig,
   options: FcmAdapterOptions = {},
 ): Adapter<FcmTarget> {
-  const account = readServiceAccount(config.serviceAccount)
+  const key = signingKey(config.privateKey)
   const now = options.now ?? Date.now
   const http = new Http2Client({ connect: options.connect })
   const tokens = new AccessTokens(
-    account,
+    config.clientEmail,
+    key,
     http,
     options.tokenUrl ?? TOKEN_URL,
     now,
   )
-  const project = encodeURIComponent(account.projectId)
+  const project = encodeURIComponent(config.projectId)
   const sendUrl = `${options.fcmOrigin ?? FCM_ORIGIN}/v1/projects/${project}/messages:send`
 
   return {

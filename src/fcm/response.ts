@@ -1,5 +1,6 @@
 import { type IncomingHttpHeaders } from "node:http2"
 
+import { isPlainObject } from "../objects"
 import {
   type FcmReason,
   type FcmTarget,
@@ -24,14 +25,10 @@ const FCM_ERROR_TYPE = "type.googleapis.com/google.firebase.fcm.v1.FcmError"
 const INVALID_TOKEN_MESSAGE =
   /registration token is not a valid|invalid registration token/i
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 export function parseJson(body: string): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(body)
-    return isRecord(parsed) ? parsed : undefined
+    return isPlainObject(parsed) ? parsed : undefined
   } catch {
     return undefined
   }
@@ -54,11 +51,11 @@ export function fcmReason(body: string): {
   message?: string
 } {
   const error = parseJson(body)?.error
-  if (!isRecord(error)) return {}
+  if (!isPlainObject(error)) return {}
   const message = typeof error.message === "string" ? error.message : undefined
   const details = Array.isArray(error.details) ? error.details : []
   const code = details.find(
-    (detail) => isRecord(detail) && detail["@type"] === FCM_ERROR_TYPE,
+    (detail) => isPlainObject(detail) && detail["@type"] === FCM_ERROR_TYPE,
   )?.errorCode
   const reason =
     typeof code === "string" && code in STATUS_BY_REASON

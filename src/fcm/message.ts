@@ -1,5 +1,5 @@
+import { deepMerge, withoutUndefined } from "../objects"
 import { type PushMessage, type RawPayload } from "../types"
-import { isRecord } from "./response"
 
 export function buildFcmMessage(
   token: string,
@@ -10,7 +10,7 @@ export function buildFcmMessage(
 
   const data = dataOnly
     ? {
-        ...compact({
+        ...withoutUndefined({
           title,
           body,
           message: body,
@@ -56,7 +56,7 @@ export function buildFcmMessage(
       apns: fcm.apns,
     }),
   }
-  return fcm.raw ? merge(payload, fcm.raw) : payload
+  return fcm.raw ? deepMerge(payload, fcm.raw) : payload
 }
 
 /** FCM `data` only takes string values. */
@@ -71,18 +71,7 @@ function stringifyValues(
   return strings
 }
 
-/** Drops undefined fields, and returns undefined when none are left. */
 function compact(fields: RawPayload): RawPayload | undefined {
-  const defined = Object.entries(fields).filter(([, v]) => v !== undefined)
-  return defined.length > 0 ? Object.fromEntries(defined) : undefined
-}
-
-function merge(base: RawPayload, extra: RawPayload): RawPayload {
-  const merged = { ...base }
-  for (const [key, value] of Object.entries(extra)) {
-    const current = merged[key]
-    merged[key] =
-      isRecord(current) && isRecord(value) ? merge(current, value) : value
-  }
-  return merged
+  const defined = withoutUndefined(fields)
+  return Object.keys(defined).length > 0 ? defined : undefined
 }
