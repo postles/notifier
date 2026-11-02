@@ -1,21 +1,17 @@
-import { generateKeyPairSync, verify } from "node:crypto"
-import { type IncomingHttpHeaders } from "node:http2"
+import { verify } from "node:crypto"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { type Adapter } from "../adapter"
+import { CredentialError } from "../errors"
 import { apns } from "../targets"
 import {
-  startFakeHttp2Server,
-  type FakeHttp2Server,
-} from "../test/http2-server"
-import { type ApnsConfig, type ApnsReason, type ApnsTarget } from "../types"
+  type JsonServer,
+  type ReceivedRequest,
+  serveJson,
+  testKeys,
+} from "../test/fixtures"
 import { createApnsAdapter } from "./adapter"
-import { ApnsCredentialError } from "./errors"
-
-interface Received {
-  headers: IncomingHttpHeaders
-  body: string
-}
+import { type ApnsConfig, type ApnsReason, type ApnsTarget } from "./types"
 
 interface Reply {
   status: number
@@ -23,22 +19,17 @@ interface Reply {
   headers?: Record<string, string>
 }
 
-const { privateKey, publicKey } = generateKeyPairSync("ec", {
-  namedCurve: "P-256",
-})
-const pem = String(privateKey.export({ type: "pkcs8", format: "pem" }))
-
 const config: ApnsConfig = {
   teamId: "TEAM123456",
   keyId: "KEY1234567",
-  key: pem.replace(/\n/g, "\\n"),
+  key: testKeys.ec.escapedPem,
   topic: "com.example.app",
 }
 
 const decode = (part = "") =>
   JSON.parse(Buffer.from(part, "base64url").toString("utf8"))
 
-let server: FakeHttp2Server | undefined
+let server: JsonServer | undefined
 const adapters: Array<Adapter<ApnsTarget>> = []
 
 afterEach(async () => {
@@ -46,24 +37,16 @@ afterEach(async () => {
   await server?.close()
 })
 
-async function serve(reply: (request: Received) => Reply) {
-  const received: Received[] = []
-  server = await startFakeHttp2Server((stream, headers) => {
-    const chunks: Buffer[] = []
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk))
-    stream.on("end", () => {
-      const request = { headers, body: Buffer.concat(chunks).toString() }
-      received.push(request)
-      const { status, reason, headers: extra } = reply(request)
-      stream.respond({
-        ":status": status,
-        "apns-id": String(headers["apns-id"]),
-        ...extra,
-      })
-      stream.end(reason ? JSON.stringify({ reason }) : undefined)
-    })
+async function serve(reply: (request: ReceivedRequest) => Reply) {
+  server = await serveJson((request) => {
+    const { status, reason, headers } = reply(request)
+    return {
+      status,
+      body: reason ? { reason } : undefined,
+      headers: { "apns-id": String(request.headers["apns-id"]), ...headers },
+    }
   })
-  return received
+  return server.received
 }
 
 function adapter(overrides: Partial<ApnsConfig> = {}, now?: () => number) {
@@ -78,12 +61,11 @@ function adapter(overrides: Partial<ApnsConfig> = {}, now?: () => number) {
 
 describe("APNs adapter", () => {
   it("names the malformed credential field when the adapter is created", () => {
-    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
-    const cases: Array<[Partial<ApnsConfig>, ApnsCredentialError["field"]]> = [
+    const cases: Array<[Partial<ApnsConfig>, string]> = [
       [{ teamId: "team" }, "teamId"],
       [{ keyId: "" }, "keyId"],
       [{ key: "not a key" }, "key"],
-      [{ key: String(rsa.export({ type: "pkcs8", format: "pem" })) }, "key"],
+      [{ key: testKeys.rsa.pem }, "key"],
     ]
 
     for (const [overrides, field] of cases) {
@@ -93,7 +75,7 @@ describe("APNs adapter", () => {
       } catch (error) {
         thrown = error
       }
-      expect(thrown).toBeInstanceOf(ApnsCredentialError)
+      expect(thrown).toBeInstanceOf(CredentialError)
       expect(thrown).toMatchObject({ field })
     }
   })
@@ -131,7 +113,7 @@ describe("APNs adapter", () => {
       verify(
         "sha256",
         Buffer.from(`${header}.${claims}`),
-        { key: publicKey, dsaEncoding: "ieee-p1363" },
+        { key: testKeys.ec.publicKey, dsaEncoding: "ieee-p1363" },
         Buffer.from(signature ?? "", "base64url"),
       ),
     ).toBe(true)
@@ -231,7 +213,25 @@ describe("APNs adapter", () => {
     expect(await send("unknown")).toMatchObject({ status: "retryable" })
     expect(await send("slow")).toMatchObject({
       status: "retryable",
-      retryAfter: 30,
+      retryAfterSeconds: 30,
     })
+  })
+
+  it("reads an HTTP-date Retry-After, and only on retryable results", async () => {
+    const now = Date.parse("2026-01-01T00:00:00Z")
+    const retryAfter = { "retry-after": "Thu, 01 Jan 2026 00:02:00 GMT" }
+    await serve(({ path }) =>
+      path.endsWith("/busy")
+        ? { status: 503, reason: "ServiceUnavailable", headers: retryAfter }
+        : { status: 400, reason: "BadTopic", headers: retryAfter },
+    )
+    const push = adapter({}, () => now)
+
+    const busy = await push.send(apns("busy"), { title: "Hi" }, {})
+    const bad = await push.send(apns("bad"), { title: "Hi" }, {})
+
+    expect(busy).toMatchObject({ status: "retryable", retryAfterSeconds: 120 })
+    expect(bad).toMatchObject({ status: "rejected", reason: "BadTopic" })
+    expect(bad).not.toHaveProperty("retryAfterSeconds")
   })
 })

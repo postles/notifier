@@ -8,7 +8,6 @@ export function isPlainObject(value: unknown): value is PlainObject {
   )
 }
 
-/** Copies `base` with `extra` laid over it, merging nested plain objects key by key. */
 export function deepMerge(base: PlainObject, extra: PlainObject): PlainObject {
   const merged = { ...base }
   for (const [key, value] of Object.entries(extra)) {
@@ -21,8 +20,11 @@ export function deepMerge(base: PlainObject, extra: PlainObject): PlainObject {
   return merged
 }
 
-export function withoutUndefined(fields: PlainObject): PlainObject {
-  return Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined),
-  )
+export function compact(fields: PlainObject): PlainObject | undefined {
+  let defined: PlainObject | undefined
+  for (const key in fields) {
+    const value = fields[key]
+    if (value !== undefined) (defined ??= {})[key] = value
+  }
+  return defined
 }

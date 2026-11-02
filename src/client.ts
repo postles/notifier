@@ -11,23 +11,15 @@ import {
   type PushHooks,
   type PushMessage,
   type PushTarget,
+  type SendOptions,
   type SendResult,
 } from "./types"
 
 export const DEFAULT_CONCURRENCY = 100
 
-const notConfigured = (): Adapter => ({
-  async send(target) {
-    return { status: "rejected", reason: "not_configured", target }
-  },
-  async close() {},
-})
-
-const factories: { [P in Platform]: AdapterFactory<P> } = {
+const factories: { [P in Platform]?: AdapterFactory<P> } = {
   apns: createApnsAdapter,
   fcm: createFcmAdapter,
-  web: notConfigured,
-  adm: notConfigured,
 }
 
 const PLATFORMS = Object.keys(factories) as Platform[]
@@ -50,8 +42,8 @@ function leasePlatform<P extends Platform>(
   config: Partial<PlatformConfigs>,
 ): AdapterLease | undefined {
   const platformConfig: PlatformConfigs[P] | undefined = config[platform]
-  if (!platformConfig) return undefined
-  const factory: AdapterFactory<P> = factories[platform]
+  const factory: AdapterFactory<P> | undefined = factories[platform]
+  if (!platformConfig || !factory) return undefined
   return leaseAdapter(platform, platformConfig, () => factory(platformConfig))
 }
 
@@ -84,31 +76,31 @@ export function createClient(
     return result
   }
 
+  const sendAll = (
+    targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
+    message: PushMessage,
+    { signal, concurrency = DEFAULT_CONCURRENCY }: SendOptions,
+  ) => {
+    assertOpen()
+    if (!Number.isInteger(concurrency) || concurrency < 1) {
+      throw new RangeError("concurrency must be an integer of at least 1")
+    }
+    return run(targets, concurrency, (target) =>
+      sendOne(target, message, signal),
+    )
+  }
+
   return {
     async send(targets, message, options = {}) {
-      assertOpen()
       const results = new Array<SendResult>(targets.length)
-      const send = (target: PushTarget) =>
-        sendOne(target, message, options.signal)
-      for await (const [index, result] of run(
-        targets,
-        DEFAULT_CONCURRENCY,
-        send,
-      )) {
+      for await (const [index, result] of sendAll(targets, message, options)) {
         results[index] = result
       }
       return results
     },
 
     async *sendStream(targets, message, options = {}) {
-      assertOpen()
-      const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY
-      if (!Number.isInteger(concurrency) || concurrency < 1) {
-        throw new RangeError("concurrency must be an integer of at least 1")
-      }
-      const send = (target: PushTarget) =>
-        sendOne(target, message, options.signal)
-      for await (const [, result] of run(targets, concurrency, send)) {
+      for await (const [, result] of sendAll(targets, message, options)) {
         yield result
       }
     },
@@ -121,7 +113,6 @@ export function createClient(
   }
 }
 
-/** Yields `[index, result]` as sends complete, pulling a target only while a slot is free; the first throw stops new sends. */
 async function* run(
   targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
   concurrency: number,
@@ -198,7 +189,13 @@ async function sendWith(
   } catch (error) {
     signal?.throwIfAborted()
     if (!(error instanceof TransportError)) throw error
-    return { status: "retryable", reason: error.reason, target }
+    const { reason, retryAfterSeconds } = error
+    return {
+      status: "retryable",
+      ...(reason && { reason }),
+      ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
+      target,
+    }
   }
 }
 

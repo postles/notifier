@@ -1,43 +1,34 @@
-import { generateKeyPairSync } from "node:crypto"
-
 import { createClient } from "../src/client"
 import { createFcmAdapter } from "../src/fcm/adapter"
-import { startFakeHttp2Server } from "../src/test/http2-server"
-import { type FcmTarget } from "../src/types"
+import { fcm } from "../src/targets"
+import { serveJson, testKeys } from "../src/test/fixtures"
 
 const SENDS = 10_000
 const concurrency = Number(process.argv[2] ?? 1000)
 
-const server = await startFakeHttp2Server((stream, headers) => {
-  stream.resume()
-  stream.on("end", () => {
-    const body =
-      headers[":path"] === "/token"
-        ? { access_token: "bench", expires_in: 3600 }
-        : { name: "projects/bench/messages/1" }
-    stream.respond({ ":status": 200, "content-type": "application/json" })
-    stream.end(JSON.stringify(body))
-  })
-})
+const server = await serveJson(({ path }) => ({
+  status: 200,
+  headers: { "content-type": "application/json" },
+  body:
+    path === "/token"
+      ? { access_token: "bench", expires_in: 3600 }
+      : { name: "projects/bench/messages/1" },
+}))
 
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
 const adapter = createFcmAdapter(
   {
     projectId: "bench",
     clientEmail: "bench@bench.iam.gserviceaccount.com",
-    privateKey: String(privateKey.export({ type: "pkcs8", format: "pem" })),
+    privateKey: testKeys.rsa.pem,
   },
   {
     connect: { ca: server.ca },
-    fcmOrigin: server.origin,
+    origin: server.origin,
     tokenUrl: `${server.origin}/token`,
   },
 )
 const client = createClient({ fcm: adapter })
-const targets = Array.from({ length: SENDS }, (_, i): FcmTarget => ({
-  platform: "fcm",
-  token: `device-${i}`,
-}))
+const targets = Array.from({ length: SENDS }, (_, i) => fcm(`device-${i}`))
 
 const started = performance.now()
 let sent = 0

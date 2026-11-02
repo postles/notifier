@@ -1,38 +1,27 @@
-import { generateKeyPairSync } from "node:crypto"
-import { type OutgoingHttpHeaders } from "node:http2"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { type Adapter } from "../adapter"
+import { CredentialError } from "../errors"
+import { fcm } from "../targets"
 import {
-  type FakeHttp2Server,
-  startFakeHttp2Server,
-} from "../test/http2-server"
-import { type FcmTarget, type PushMessage } from "../types"
+  type JsonReply as Reply,
+  type JsonServer,
+  type ReceivedRequest as Received,
+  serveJson,
+  testKeys,
+} from "../test/fixtures"
+import { type PushMessage } from "../types"
 import { createFcmAdapter, type FcmAdapterOptions } from "./adapter"
-import { FcmCredentialError } from "./auth"
+import { type FcmTarget } from "./types"
 
-interface Reply {
-  status: number
-  body?: unknown
-  headers?: OutgoingHttpHeaders
-}
-
-interface Received {
-  path: string
-  authorization?: string
-  body: string
-}
-
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
-const pem = String(privateKey.export({ type: "pkcs8", format: "pem" }))
 const config = {
   projectId: "demo-project",
   clientEmail: "sender@demo-project.iam.gserviceaccount.com",
-  privateKey: pem.replace(/\n/g, "\\n"),
+  privateKey: testKeys.rsa.escapedPem,
 }
-const target: FcmTarget = { platform: "fcm", token: "device-1" }
+const target = fcm("device-1")
 
-let server: FakeHttp2Server | undefined
+let server: JsonServer | undefined
 let adapter: Adapter<FcmTarget> | undefined
 
 afterEach(async () => {
@@ -42,36 +31,22 @@ afterEach(async () => {
 
 async function startFcm(
   handle: (request: Received) => Reply | Promise<Reply>,
-  options: Omit<FcmAdapterOptions, "connect" | "fcmOrigin" | "tokenUrl"> = {},
+  options: Omit<FcmAdapterOptions, "connect" | "origin" | "tokenUrl"> = {},
 ) {
-  const received: Received[] = []
-  server = await startFakeHttp2Server((stream, headers) => {
-    const chunks: Buffer[] = []
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk))
-    stream.on("end", async () => {
-      const request = {
-        path: String(headers[":path"]),
-        authorization: headers.authorization,
-        body: Buffer.concat(chunks).toString("utf8"),
-      }
-      received.push(request)
-      const reply = await handle(request)
-      if (stream.destroyed) return
-      stream.respond({ ":status": reply.status, ...reply.headers })
-      stream.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
-    })
-  })
+  server = await serveJson(handle)
   adapter = createFcmAdapter(config, {
     ...options,
     connect: { ca: server.ca },
-    fcmOrigin: server.origin,
+    origin: server.origin,
     tokenUrl: `${server.origin}/token`,
   })
-  return { adapter, received }
+  return { adapter, received: server.received }
 }
 
 const sends = (received: Received[]) =>
   received.filter((request) => request.path !== "/token")
+
+const authorization = (request: Received) => request.headers.authorization
 
 const sentMessage = (request: Received | undefined) =>
   JSON.parse(request?.body ?? "{}").message
@@ -124,7 +99,7 @@ describe("createFcmAdapter", () => {
       ).toString("utf8"),
     )
     expect(issued).toBe(2)
-    expect(sends(received).map((request) => request.authorization)).toEqual([
+    expect(sends(received).map(authorization)).toEqual([
       ...Array(21).fill("Bearer token-1"),
       "Bearer token-2",
     ])
@@ -141,7 +116,7 @@ describe("createFcmAdapter", () => {
     })
   })
 
-  it("reports auth_error when Google refuses the account and throws FcmCredentialError for a malformed one", async () => {
+  it("reports auth_error when Google refuses the account and throws CredentialError for a malformed one", async () => {
     const { adapter } = await startFcm(() => ({
       status: 400,
       body: { error: "invalid_grant", error_description: "Invalid JWT" },
@@ -152,7 +127,7 @@ describe("createFcmAdapter", () => {
     expect(result).toEqual({ status: "auth_error", target })
     expect(() =>
       createFcmAdapter({ ...config, privateKey: "not a key" }),
-    ).toThrow(FcmCredentialError)
+    ).toThrow(CredentialError)
   })
 
   it("maps every FCM error code to a result", async () => {
@@ -182,20 +157,16 @@ describe("createFcmAdapter", () => {
       thirdParty: fcmError(401, "THIRD_PARTY_AUTH_ERROR"),
       unspecified: fcmError(400, "UNSPECIFIED_ERROR"),
     }
-    const { adapter } = await startFcm(({ path, body }) => {
-      if (path === "/token") {
+    const { adapter } = await startFcm((request) => {
+      if (request.path === "/token") {
         return { status: 200, body: { access_token: "t", expires_in: 3600 } }
       }
-      return replies[sentMessage({ path, body }).token] ?? { status: 500 }
+      return replies[sentMessage(request).token] ?? { status: 500 }
     })
 
     const results = await Promise.all(
       Object.keys(replies).map(async (token) => {
-        const { target, ...result } = await adapter.send(
-          { platform: "fcm", token },
-          {},
-          {},
-        )
+        const { target, ...result } = await adapter.send(fcm(token), {}, {})
         return [token, result] as const
       }),
     )
@@ -206,11 +177,15 @@ describe("createFcmAdapter", () => {
       mismatch: { status: "invalid_token", reason: "SENDER_ID_MISMATCH" },
       badToken: { status: "invalid_token", reason: "INVALID_ARGUMENT" },
       badPayload: { status: "rejected", reason: "INVALID_ARGUMENT" },
-      quota: { status: "retryable", reason: "QUOTA_EXCEEDED", retryAfter: 60 },
+      quota: {
+        status: "retryable",
+        reason: "QUOTA_EXCEEDED",
+        retryAfterSeconds: 60,
+      },
       unavailable: {
         status: "retryable",
         reason: "UNAVAILABLE",
-        retryAfter: 5,
+        retryAfterSeconds: 5,
       },
       internal: { status: "retryable", reason: "INTERNAL" },
       thirdParty: { status: "auth_error", reason: "THIRD_PARTY_AUTH_ERROR" },
@@ -232,7 +207,7 @@ describe("createFcmAdapter", () => {
       sound: "default",
       category: "orders",
       collapseKey: "order-42",
-      ttl: 3600,
+      ttlSeconds: 3600,
       priority: "high",
       fcm: {
         channelId: "orders",
@@ -292,5 +267,27 @@ describe("createFcmAdapter", () => {
       },
       android: { collapse_key: "order-42", priority: "HIGH", ttl: "3600s" },
     })
+  })
+
+  it("leaves out id without a message name and retryAfterSeconds unless retryable", async () => {
+    const replies: Record<string, Reply> = {
+      ok: { status: 200, body: {} },
+      bad: {
+        ...fcmError(400, "INVALID_ARGUMENT"),
+        headers: { "retry-after": "60" },
+      },
+    }
+    const { adapter } = await startFcm((request) => {
+      if (request.path === "/token") {
+        return { status: 200, body: { access_token: "t", expires_in: 3600 } }
+      }
+      return replies[sentMessage(request).token] ?? { status: 500 }
+    })
+
+    const sent = await adapter.send(fcm("ok"), {}, {})
+    const rejected = await adapter.send(fcm("bad"), {}, {})
+
+    expect(Object.keys(sent)).toEqual(["status", "target"])
+    expect(Object.keys(rejected)).toEqual(["status", "reason", "target"])
   })
 })

@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest"
 
+import { PayloadTooLargeError } from "../errors"
 import { apns } from "../targets"
-import { type ApnsPushType, type PushMessage } from "../types"
-import { PayloadTooLargeError } from "./errors"
-import { buildHeaders, resolvePushType } from "./headers"
-import { buildPayload, encodePayload } from "./payload"
+import { type PushMessage } from "../types"
+import {
+  buildHeaders,
+  buildPayload,
+  encodePayload,
+  resolvePushType,
+} from "./payload"
+import { type ApnsPushType } from "./types"
 
 const NOW_MS = 1_700_000_000_000
 
@@ -54,7 +59,7 @@ describe("APNs headers", () => {
     }
     expect(
       headers("alert", {
-        ttl: 3600,
+        ttlSeconds: 3600,
         collapseKey: "order-42",
         priority: "normal",
       }),
@@ -63,7 +68,7 @@ describe("APNs headers", () => {
       "apns-expiration": "1700003600",
       "apns-collapse-id": "order-42",
     })
-    expect(headers("alert", { ttl: 0 })["apns-expiration"]).toBe("0")
+    expect(headers("alert", { ttlSeconds: 0 })["apns-expiration"]).toBe("0")
     expect(() => headers("alert", { collapseKey: "x".repeat(65) })).toThrow(
       RangeError,
     )

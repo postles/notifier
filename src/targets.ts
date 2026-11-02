@@ -1,10 +1,7 @@
-import {
-  type AdmTarget,
-  type ApnsTarget,
-  type FcmTarget,
-  type WebPushSubscription,
-  type WebTarget,
-} from "./types"
+import { type AdmTarget } from "./adm/types"
+import { type ApnsTarget } from "./apns/types"
+import { type FcmTarget } from "./fcm/types"
+import { type WebPushSubscription, type WebTarget } from "./web/types"
 
 export function apns(
   token: string,

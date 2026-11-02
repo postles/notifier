@@ -1,63 +1,62 @@
-import { type KeyObject } from "node:crypto"
-import { type SecureClientSessionOptions } from "node:http2"
-
-import { type Adapter } from "../adapter"
+import { type Adapter, type AdapterOptions } from "../adapter"
+import { CredentialError } from "../errors"
 import { Http2Client } from "../http2"
-import { JwtCache, toPrivateKey } from "../jwt"
-import { type ApnsConfig, type ApnsTarget } from "../types"
-import { ApnsCredentialError } from "./errors"
-import { buildHeaders, resolvePushType } from "./headers"
-import { buildPayload, encodePayload } from "./payload"
-import { responseReason, toResult } from "./results"
+import { readPrivateKey, signJwt } from "../jwt"
+import { share } from "../pool"
+import { header, toSendResult } from "../response"
+import { type IssuedToken, TokenCache } from "../tokens"
+import {
+  buildHeaders,
+  buildPayload,
+  encodePayload,
+  resolvePushType,
+} from "./payload"
+import { APNS_STATUS, APNS_STATUS_BY_HTTP, apnsReason } from "./statuses"
+import { type ApnsConfig, type ApnsTarget } from "./types"
 
 export const APNS_ORIGINS = {
   production: "https://api.push.apple.com",
   sandbox: "https://api.sandbox.push.apple.com",
 }
 
-// APNs rejects tokens older than an hour and refreshes more often than every 20 minutes.
-const TOKEN_LIFETIME_SECONDS = 3600
-const TOKEN_REFRESH_BEFORE_SECONDS = 600
+const APPLE_MAX_TOKEN_AGE_SECONDS = 3600
+const REFRESH_BEFORE_SECONDS = 600
 
 const APPLE_ID = /^[A-Z0-9]{10}$/
 
-export interface ApnsAdapterOptions {
-  /** Replaces the APNs origin, e.g. with a local test server. */
-  origin?: string
-  connect?: SecureClientSessionOptions
-  now?: () => number
-}
-
-interface SharedClient {
-  client: Http2Client
-  refs: number
-}
-
-const clients = new Map<string, SharedClient>()
-
 export function createApnsAdapter(
   config: ApnsConfig,
-  options: ApnsAdapterOptions = {},
+  options: AdapterOptions = {},
 ): Adapter<ApnsTarget> {
-  const key = signingKey(config)
+  assertAppleId("teamId", config.teamId)
+  assertAppleId("keyId", config.keyId)
+  const key = readPrivateKey(config.key, {
+    platform: "apns",
+    field: "key",
+    type: "ec",
+    curve: "prime256v1",
+  })
   const now = options.now ?? Date.now
   const origin =
     options.origin ??
     (config.production ? APNS_ORIGINS.production : APNS_ORIGINS.sandbox)
-  const clientKey = `${config.teamId} ${origin}`
-  const http = acquireClient(clientKey, options.connect)
-  const newTokens = () =>
-    new JwtCache({
-      algorithm: "ES256",
-      key,
-      keyId: config.keyId,
-      claims: (iat) => ({ iss: config.teamId, iat }),
-      lifetimeSeconds: TOKEN_LIFETIME_SECONDS,
-      refreshBeforeSeconds: TOKEN_REFRESH_BEFORE_SECONDS,
-      now,
-    })
-  let tokens = newTokens()
-  let closed = false
+  const connectionKey = `apns ${config.teamId} ${origin}`
+  const connection = share(connectionKey, () => new Http2Client(options))
+  const http = connection.value
+  const signToken = (nowMs: number): IssuedToken => {
+    const issuedAt = Math.floor(nowMs / 1000)
+    const expiresAt = issuedAt + APPLE_MAX_TOKEN_AGE_SECONDS
+    return {
+      token: signJwt({
+        algorithm: "ES256",
+        key,
+        keyId: config.keyId,
+        claims: { iss: config.teamId, iat: issuedAt },
+      }),
+      refreshAtMs: (expiresAt - REFRESH_BEFORE_SECONDS) * 1000,
+    }
+  }
+  const tokens = new TokenCache(signToken, now)
 
   return {
     async send(target, message, { signal }) {
@@ -82,76 +81,30 @@ export function createApnsAdapter(
           signal,
         })
 
-      const token = tokens.get()
+      const token = await tokens.get()
       let response = await post(token)
-      if (responseReason(response) === "ExpiredProviderToken") {
-        if (tokens.get() === token) tokens = newTokens()
-        response = await post(tokens.get())
+      let reason = apnsReason(response)
+      if (reason === "ExpiredProviderToken") {
+        tokens.invalidate(token)
+        response = await post(await tokens.get())
+        reason = apnsReason(response)
       }
-      return toResult(target, response)
+      return toSendResult(response, {
+        target,
+        nowMs: now(),
+        id: header(response, "apns-id"),
+        reason,
+        statusByReason: APNS_STATUS,
+        statusByHttp: APNS_STATUS_BY_HTTP,
+      })
     },
 
-    async close() {
-      if (closed) return
-      closed = true
-      await releaseClient(clientKey)
-    },
+    close: () => connection.release(),
   }
 }
 
-function signingKey(config: ApnsConfig): KeyObject {
-  if (!APPLE_ID.test(config.teamId)) {
-    throw new ApnsCredentialError(
-      "teamId",
-      "APNs teamId must be the 10-character Team ID of the developer account",
-    )
+function assertAppleId(field: "teamId" | "keyId", value: string): void {
+  if (!APPLE_ID.test(value)) {
+    throw new CredentialError("apns", field, "needs a 10-character Apple ID")
   }
-  if (!APPLE_ID.test(config.keyId)) {
-    throw new ApnsCredentialError(
-      "keyId",
-      "APNs keyId must be the 10-character Key ID of the .p8 key",
-    )
-  }
-  let key: KeyObject
-  try {
-    key = toPrivateKey(config.key)
-  } catch (error) {
-    throw new ApnsCredentialError(
-      "key",
-      "APNs key is not a readable PEM private key; pass the .p8 file contents",
-      { cause: error },
-    )
-  }
-  if (
-    key.asymmetricKeyType !== "ec" ||
-    key.asymmetricKeyDetails?.namedCurve !== "prime256v1"
-  ) {
-    throw new ApnsCredentialError(
-      "key",
-      "APNs key must be the P-256 key from a .p8 file",
-    )
-  }
-  return key
-}
-
-function acquireClient(
-  key: string,
-  connect: SecureClientSessionOptions | undefined,
-): Http2Client {
-  let shared = clients.get(key)
-  if (!shared) {
-    shared = { client: new Http2Client({ connect }), refs: 0 }
-    clients.set(key, shared)
-  }
-  shared.refs++
-  return shared.client
-}
-
-async function releaseClient(key: string): Promise<void> {
-  const shared = clients.get(key)
-  if (!shared) return
-  shared.refs--
-  if (shared.refs > 0) return
-  clients.delete(key)
-  await shared.client.close()
 }
