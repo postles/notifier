@@ -1,4 +1,4 @@
-# @postles/notifier
+# @postles/push
 
 Typed push notifications for APNs, FCM HTTP v1, Web Push and Amazon ADM. It talks to each service directly over `node:http2` and signs tokens with `node:crypto`, so it has no runtime dependencies.
 
@@ -9,7 +9,7 @@ Requires Node 24 or later.
 ## Usage
 
 ```ts
-import { apns, createPushClient, fcm, web } from "@postles/notifier"
+import { apns, createPushClient, fcm, web } from "@postles/push"
 
 const push = createPushClient({
   apns: { teamId, keyId, key: apnsKeyPem, topic: "com.example.app" },
@@ -83,8 +83,8 @@ To send one real push, set `FCM_SERVICE_ACCOUNT_FILE` to the service account JSO
 ## Testing your code
 
 ```ts
-import { apns } from "@postles/notifier"
-import { createTestClient } from "@postles/notifier/testing"
+import { apns } from "@postles/push"
+import { createTestClient } from "@postles/push/testing"
 
 const push = createTestClient()
 push.respond("bad-token", { status: "invalid_token", reason: "BadDeviceToken" })
