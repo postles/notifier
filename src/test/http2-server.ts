@@ -54,7 +54,7 @@ export async function startFakeHttp2Server(
 }
 
 function selfSignedCertificate(): { key: string; cert: string } {
-  const dir = mkdtempSync(join(tmpdir(), "notifier-cert-"))
+  const dir = mkdtempSync(join(tmpdir(), "push-cert-"))
   const keyPath = join(dir, "key.pem")
   const certPath = join(dir, "cert.pem")
   try {
