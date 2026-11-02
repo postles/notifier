@@ -49,6 +49,8 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "bench:apns": "tsup bench/apns.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/apns.js",
+    "example:apns": "tsup examples/apns.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/apns.js",
     "prepublishOnly": "pnpm build"
   },
   "keywords": [

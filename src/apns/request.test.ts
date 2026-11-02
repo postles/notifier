@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest"
+
+import { apns } from "../targets"
+import { type ApnsPushType, type PushMessage } from "../types"
+import { PayloadTooLargeError } from "./errors"
+import { buildHeaders, resolvePushType } from "./headers"
+import { buildPayload, encodePayload } from "./payload"
+
+const NOW_MS = 1_700_000_000_000
+
+const liveActivity: PushMessage = {
+  title: "Order 42",
+  body: "Out for delivery",
+  apns: {
+    liveActivity: {
+      event: "start",
+      attributesType: "OrderAttributes",
+      attributes: { orderId: "42" },
+      contentState: { stage: "shipped" },
+      staleDate: 1_700_003_600,
+    },
+  },
+}
+
+describe("APNs headers", () => {
+  it("sets the topic suffix, priority, expiration and collapse id per push type", () => {
+    const expected: Array<[ApnsPushType, string, string]> = [
+      ["alert", "com.example.app", "10"],
+      ["background", "com.example.app", "5"],
+      ["location", "com.example.app.location-query", "10"],
+      ["voip", "com.example.app.voip", "10"],
+      ["complication", "com.example.app.complication", "10"],
+      ["fileprovider", "com.example.app.pushkit.fileprovider", "10"],
+      ["mdm", "com.example.app", "10"],
+      ["liveactivity", "com.example.app.push-type.liveactivity", "10"],
+      ["pushtotalk", "com.example.app.voip-ptt", "10"],
+    ]
+    const headers = (pushType: ApnsPushType, message: PushMessage) =>
+      buildHeaders({
+        pushType,
+        target: apns("t", { pushType }),
+        message,
+        defaultTopic: "com.example.app",
+        nowMs: NOW_MS,
+      })
+
+    for (const [pushType, topic, priority] of expected) {
+      expect(headers(pushType, { title: "Hi" })).toMatchObject({
+        "apns-push-type": pushType,
+        "apns-topic": topic,
+        "apns-priority": priority,
+        "apns-id": expect.stringMatching(/^[0-9a-f-]{36}$/),
+      })
+    }
+    expect(
+      headers("alert", {
+        ttl: 3600,
+        collapseKey: "order-42",
+        priority: "normal",
+      }),
+    ).toMatchObject({
+      "apns-priority": "5",
+      "apns-expiration": "1700003600",
+      "apns-collapse-id": "order-42",
+    })
+    expect(headers("alert", { ttl: 0 })["apns-expiration"]).toBe("0")
+    expect(() => headers("alert", { collapseKey: "x".repeat(65) })).toThrow(
+      RangeError,
+    )
+    expect(resolvePushType(apns("t"), { title: "Hi" })).toBe("alert")
+    expect(resolvePushType(apns("t"), { data: { sync: true } })).toBe(
+      "background",
+    )
+    expect(resolvePushType(apns("t"), liveActivity)).toBe("liveactivity")
+  })
+})
+
+describe("APNs payload", () => {
+  it("builds aps from the shared fields, merges raw last and enforces the size limit", () => {
+    const message: PushMessage = {
+      title: "Your order shipped",
+      body: "It arrives on Thursday",
+      data: { orderId: "42" },
+      badge: 1,
+      sound: "default",
+      category: "ORDER",
+      threadId: "orders",
+      apns: {
+        subtitle: "Order 42",
+        mutableContent: true,
+        interruptionLevel: "time-sensitive",
+        relevanceScore: 0.5,
+        targetContentId: "order-42",
+        raw: { aps: { alert: { "launch-image": "box" } }, trace: "abc" },
+      },
+    }
+
+    expect(buildPayload("alert", message, NOW_MS)).toEqual({
+      orderId: "42",
+      trace: "abc",
+      aps: {
+        alert: {
+          title: "Your order shipped",
+          subtitle: "Order 42",
+          body: "It arrives on Thursday",
+          "launch-image": "box",
+        },
+        badge: 1,
+        sound: "default",
+        category: "ORDER",
+        "thread-id": "orders",
+        "mutable-content": 1,
+        "interruption-level": "time-sensitive",
+        "relevance-score": 0.5,
+        "target-content-id": "order-42",
+      },
+    })
+    expect(
+      buildPayload("background", { data: { sync: true } }, NOW_MS),
+    ).toEqual({ sync: true, aps: { "content-available": 1 } })
+    expect(buildPayload("liveactivity", liveActivity, NOW_MS)).toEqual({
+      aps: {
+        alert: { title: "Order 42", body: "Out for delivery" },
+        event: "start",
+        timestamp: 1_700_000_000,
+        "content-state": { stage: "shipped" },
+        "stale-date": 1_700_003_600,
+        "attributes-type": "OrderAttributes",
+        attributes: { orderId: "42" },
+      },
+    })
+    expect(
+      buildPayload(
+        "liveactivity",
+        {
+          apns: {
+            liveActivity: {
+              event: "end",
+              timestamp: 1_700_000_100,
+              dismissalDate: 1_700_000_200,
+            },
+          },
+        },
+        NOW_MS,
+      ),
+    ).toEqual({
+      aps: {
+        event: "end",
+        timestamp: 1_700_000_100,
+        "dismissal-date": 1_700_000_200,
+      },
+    })
+
+    const sized = (bytes: number) => ({ pad: "x".repeat(bytes - 10) })
+
+    expect(() => encodePayload("alert", sized(4096))).not.toThrow()
+    expect(() => encodePayload("alert", sized(4097))).toThrow(
+      new PayloadTooLargeError(4097, 4096),
+    )
+    expect(() => encodePayload("voip", sized(5120))).not.toThrow()
+    expect(() => encodePayload("voip", sized(5121))).toThrow(
+      new PayloadTooLargeError(5121, 5120),
+    )
+  })
+})
