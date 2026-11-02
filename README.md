@@ -21,14 +21,14 @@ const push = createPushClient({
 const results = await push.send(
   [apns(iosToken), fcm(androidToken), web(subscription)],
   {
-    title: "Evening prayer",
-    body: "Your session is ready",
-    data: { url: "/sessions/42" },
+    title: "Your order shipped",
+    body: "It arrives on Thursday",
+    data: { url: "/orders/42" },
     badge: 1,
-    threadId: "sessions",
+    threadId: "orders",
     ttl: 3600,
     apns: { interruptionLevel: "time-sensitive", mutableContent: true },
-    fcm: { channelId: "reminders" },
+    fcm: { channelId: "orders" },
   },
 )
 
