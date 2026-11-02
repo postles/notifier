@@ -13,7 +13,7 @@ import { apns, createPushClient, fcm, web } from "@postles/notifier"
 
 const push = createPushClient({
   apns: { teamId, keyId, key: apnsKeyPem, topic: "com.example.app" },
-  fcm: { projectId, clientEmail, privateKey },
+  fcm: { serviceAccount: { projectId, clientEmail, privateKey } },
   web: { vapid: { subject: "mailto:ops@example.com", publicKey, privateKey } },
   hooks: { onResult: (result) => log(result) },
 })
@@ -57,6 +57,8 @@ Each result has a `status`:
 - `retryable`: a transient failure (a refused stream, a reset or failed connection, a timeout, or a service-side retry reason); `retryAfter` is set when the service gave one.
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
+
+For FCM, `serviceAccount` also takes the service account JSON file from the Firebase console, parsed or as a string. A malformed account throws `FcmCredentialError` when the client is created; an account Google refuses gives `auth_error` results. `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification.
 
 `reason` is a typed union of the real APNs reasons, FCM error codes, Web Push and ADM errors, plus the transport reasons above.
 

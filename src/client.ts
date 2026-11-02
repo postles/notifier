@@ -1,5 +1,6 @@
 import { type Adapter, type AdapterFactory } from "./adapter"
 import { TransportError } from "./errors"
+import { createFcmAdapter } from "./fcm/adapter"
 import { type AdapterLease, leaseAdapter } from "./pool"
 import {
   type Platform,
@@ -23,7 +24,7 @@ const notConfigured = (): Adapter => ({
 
 const factories = {
   apns: notConfigured,
-  fcm: notConfigured,
+  fcm: createFcmAdapter,
   web: notConfigured,
   adm: notConfigured,
 } satisfies { [P in Platform]: AdapterFactory<P> }
@@ -49,7 +50,7 @@ function leasePlatform<P extends Platform>(
 ): AdapterLease | undefined {
   const platformConfig: PlatformConfigs[P] | undefined = config[platform]
   if (!platformConfig) return undefined
-  const factory: AdapterFactory<P> = factories[platform]
+  const factory = factories[platform] as AdapterFactory<P>
   return leaseAdapter(platform, platformConfig, () => factory(platformConfig))
 }
 

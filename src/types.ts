@@ -58,10 +58,16 @@ export interface ApnsOverrides {
 }
 
 export interface FcmOverrides {
+  /** `data-only` sends no notification block and moves title, body, badge, sound, category, channel id and tag into `data`. */
   delivery?: "notification" | "data-only"
   channelId?: string
+  tag?: string
   image?: string
   clickAction?: string
+  /** Sent as the FCM `webpush` block. */
+  webpush?: RawPayload
+  /** Sent as the FCM `apns` block. */
+  apns?: RawPayload
   /** Merged into the FCM HTTP v1 `message` object. */
   raw?: RawPayload
 }
@@ -203,11 +209,24 @@ export interface ApnsConfig {
   production?: boolean
 }
 
-export interface FcmConfig {
+export interface FcmServiceAccount {
   projectId: string
   clientEmail: string
   /** The service account private key as PEM; escaped `\n` line breaks are accepted. */
   privateKey: string
+}
+
+/** The service account JSON file as downloaded from the Firebase console. */
+export interface FcmServiceAccountJson {
+  project_id: string
+  client_email: string
+  private_key: string
+  [field: string]: unknown
+}
+
+export interface FcmConfig {
+  /** The fields, the parsed JSON file, or the JSON file's contents as a string. */
+  serviceAccount: FcmServiceAccount | FcmServiceAccountJson | string
 }
 
 export interface WebConfig {
