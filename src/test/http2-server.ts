@@ -12,6 +12,7 @@ export type StreamHandler = (
 
 export interface FakeHttp2Server {
   origin: string
+  /** Pass as `connect.ca` so clients trust the self-signed certificate. */
   ca: string
   sessionCount(): number
   close(): Promise<void>
@@ -32,6 +33,7 @@ export async function startFakeHttp2Server(
     session.on("close", () => sessions.delete(session))
   })
   server.on("stream", (stream, headers) => {
+    // Clients refuse and cancel streams on purpose; tests assert on the client side.
     stream.on("error", () => {})
     handler(stream, headers)
   })

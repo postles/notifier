@@ -3,9 +3,9 @@ export interface IssuedToken {
   refreshAtMs: number
 }
 
-export type TokenSource = (
-  nowMs: number,
-) => IssuedToken | Promise<IssuedToken>
+type MaybePromise<T> = T | Promise<T>
+
+export type TokenSource = (nowMs: number) => MaybePromise<IssuedToken>
 
 export class TokenCache {
   private current?: IssuedToken
