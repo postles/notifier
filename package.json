@@ -1,0 +1,58 @@
+{
+  "name": "@postles/notifier",
+  "version": "0.0.0",
+  "description": "Typed push notifications for APNs, FCM, Web Push and ADM, with no runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.34.9",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "prettier --check .",
+    "format": "prettier --write .",
+    "prepublishOnly": "pnpm build",
+    "publish:npm": "pnpm publish --provenance --no-git-checks"
+  },
+  "keywords": [
+    "postles",
+    "push",
+    "notifications",
+    "apns",
+    "fcm",
+    "web-push",
+    "adm"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/postles/notifier.git"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "prettier": "^3.9.10",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
