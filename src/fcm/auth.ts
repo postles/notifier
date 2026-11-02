@@ -15,13 +15,6 @@ const REFRESH_BEFORE_SECONDS = 300
 /** The service account could not be used: it is malformed, or Google refused it. */
 export class FcmCredentialError extends Error {
   override readonly name = "FcmCredentialError"
-  /** HTTP status of the token endpoint, when Google refused the account. */
-  readonly status?: number
-
-  constructor(message: string, options?: ErrorOptions & { status?: number }) {
-    super(message, options)
-    this.status = options?.status
-  }
 }
 
 /** The token endpoint answered 429 or 5xx, so the account may still be valid. */
@@ -151,10 +144,6 @@ export class AccessTokens {
         retryAfterSeconds(response.headers, this.now()),
       )
     }
-    const detail = body?.error_description ?? body?.error ?? response.body
-    throw new FcmCredentialError(
-      `Google refused the service account (${response.status}): ${detail}`,
-      { status: response.status },
-    )
+    throw new FcmCredentialError("Google refused the service account")
   }
 }
