@@ -4,7 +4,7 @@ Typed push notifications for APNs, FCM HTTP v1, Web Push and Amazon ADM. It talk
 
 Requires Node 24 or later.
 
-> APNs is supported. The FCM, Web Push and ADM adapters are not built yet; until they land, those targets resolve as `rejected` with reason `not_configured`.
+> APNs and FCM are supported. The Web Push and ADM adapters are not built yet; until they land, those targets resolve as `rejected` with reason `not_configured`.
 
 ## Usage
 
@@ -70,6 +70,14 @@ Each result has a `status`:
 - **Payload size**: a payload over 4096 bytes (5120 for VoIP) throws `PayloadTooLargeError` with its `size` and `limit` before anything is sent.
 
 To send one real push to a sandbox device, set `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_KEY_FILE` (path to the `.p8`) and `APNS_TOPIC`, then run `pnpm example:apns --token <device token>`. `pnpm bench:apns` sends 10,000 pushes to a local HTTP/2 server and prints the throughput.
+
+## FCM
+
+- **Credentials**: `projectId`, `clientEmail` and `privateKey` from the Firebase service account JSON (`project_id`, `client_email`, `private_key`), with real or escaped (`\n`) line breaks. A malformed key throws `FcmCredentialError` when the client is created; an account Google refuses gives `auth_error` results.
+- **Connections**: one HTTP/2 connection, with as many sends in flight as FCM allows. The OAuth access token is cached until 5 minutes before it expires, and concurrent sends share one refresh.
+- **Delivery**: `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification. `fcm.webpush` and `fcm.apns` are sent as is.
+
+To send one real push, set `FCM_SERVICE_ACCOUNT_FILE` to the service account JSON file, then run `pnpm example:fcm --token <device token>`. `pnpm bench:fcm` sends 10,000 pushes to a local HTTP/2 server and prints the throughput.
 
 ## Testing your code
 

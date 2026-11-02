@@ -1,6 +1,7 @@
 import { type Adapter, type AdapterFactory } from "./adapter"
 import { createApnsAdapter } from "./apns/adapter"
 import { TransportError } from "./errors"
+import { createFcmAdapter } from "./fcm/adapter"
 import { type AdapterLease, leaseAdapter } from "./pool"
 import {
   type Platform,
@@ -24,7 +25,7 @@ const notConfigured = (): Adapter => ({
 
 const factories: { [P in Platform]: AdapterFactory<P> } = {
   apns: createApnsAdapter,
-  fcm: notConfigured,
+  fcm: createFcmAdapter,
   web: notConfigured,
   adm: notConfigured,
 }

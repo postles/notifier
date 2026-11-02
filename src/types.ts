@@ -85,11 +85,17 @@ export interface ApnsOverrides {
 }
 
 export interface FcmOverrides {
+  /** `data-only` sends no notification block and moves title, body, badge, sound, category, channel id and tag into `data`. */
   delivery?: "notification" | "data-only"
   channelId?: string
+  tag?: string
   image?: string
   clickAction?: string
-  /** Merged into the FCM HTTP v1 `message` object. */
+  /** Sent as the FCM `webpush` block. */
+  webpush?: RawPayload
+  /** Sent as the FCM `apns` block. */
+  apns?: RawPayload
+  /** Merged into the FCM HTTP v1 `message` object last, objects merged key by key. */
   raw?: RawPayload
 }
 
