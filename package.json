@@ -1,5 +1,5 @@
 {
-  "name": "@postles/notifier",
+  "name": "@postles/push",
   "version": "0.1.0",
   "description": "Typed push notifications for APNs, FCM, Web Push and ADM over node:http2, with no runtime dependencies.",
   "license": "MIT",
