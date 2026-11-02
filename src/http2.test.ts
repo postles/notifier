@@ -35,6 +35,7 @@ describe("Http2Client", () => {
         stream.session?.goaway(0, lastStreamId)
       }
       setTimeout(() => {
+        if (stream.destroyed) return
         stream.respond({ ":status": 200 })
         stream.end()
       }, 5)
@@ -50,6 +51,35 @@ describe("Http2Client", () => {
     expect(responses.map((response) => response.status)).toEqual(
       Array(50).fill(200),
     )
+  })
+
+  it("keeps a burst on a new connection within the server's stream limit", async () => {
+    let open = 0
+    let maxOpen = 0
+    server = await startFakeHttp2Server(
+      (stream) => {
+        open++
+        maxOpen = Math.max(maxOpen, open)
+        stream.on("close", () => open--)
+        setTimeout(() => {
+          stream.respond({ ":status": 200 })
+          stream.end()
+        }, 5)
+      },
+      { maxConcurrentStreams: 2 },
+    )
+    const { origin, ca } = server
+    const burst = new Http2Client({ connect: { ca } })
+    client = burst
+
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => burst.request(`${origin}/${i}`)),
+    )
+
+    expect(responses.map((response) => response.status)).toEqual(
+      Array(20).fill(200),
+    )
+    expect(maxOpen).toBeLessThanOrEqual(2)
   })
 
   it("rejects with AbortError when the signal aborts", async () => {

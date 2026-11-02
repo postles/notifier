@@ -20,9 +20,10 @@ export interface FakeHttp2Server {
 
 export async function startFakeHttp2Server(
   handler: StreamHandler,
+  settings?: http2.Settings,
 ): Promise<FakeHttp2Server> {
   const { key, cert } = selfSignedCertificate()
-  const server = http2.createSecureServer({ key, cert })
+  const server = http2.createSecureServer({ key, cert, settings })
   const sessions = new Set<http2.ServerHttp2Session>()
   let count = 0
 

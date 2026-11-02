@@ -25,10 +25,8 @@ const RESET = new Set([
 export interface Http2ClientOptions {
   /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
   connect?: http2.SecureClientSessionOptions
-  /** Limit for the whole request, including time spent waiting for a stream. */
+  /** Limit for the whole request, including the wait for a new connection's settings. */
   timeoutMs?: number
-  /** Upper bound on streams per session; the server's own limit also applies. */
-  maxConcurrentStreams?: number
 }
 
 export interface Http2Request {
@@ -47,27 +45,20 @@ export interface Http2Response {
 
 interface Connection {
   session: http2.ClientHttp2Session
+  /** Settles on the server's first SETTINGS, so node:http2 queues streams at its limit. */
   ready: Promise<void>
-}
-
-interface Origin {
-  connection?: Connection
-  active: number
-  waiters: Set<() => void>
 }
 
 const lastStreamIds = new WeakMap<http2.ClientHttp2Session, number>()
 
 export class Http2Client {
-  private readonly origins = new Map<string, Origin>()
+  private readonly connections = new Map<string, Connection>()
   private readonly connectOptions: http2.SecureClientSessionOptions
   private readonly timeoutMs: number
-  private readonly maxConcurrentStreams: number
 
   constructor(options: Http2ClientOptions = {}) {
     this.connectOptions = options.connect ?? {}
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-    this.maxConcurrentStreams = options.maxConcurrentStreams ?? Infinity
   }
 
   /** Sends one request, re-sending it once if the server refused it unprocessed. */
@@ -85,7 +76,14 @@ export class Http2Client {
       ":method": request.method ?? "POST",
       ":path": pathname + search,
     }
-    const attempt = () => this.attempt(origin, headers, request.body, signal)
+    const attempt = async () => {
+      const { session, ready } = this.connection(origin)
+      await abortable(ready, signal)
+      if (!isOpen(session)) {
+        throw new TransportError("refused_stream", "HTTP/2 session closed")
+      }
+      return exchange(session, headers, request.body, signal)
+    }
 
     try {
       return await attempt().catch((error: unknown) => {
@@ -101,10 +99,8 @@ export class Http2Client {
   }
 
   async close(): Promise<void> {
-    const sessions = [...this.origins.values()].flatMap((state) =>
-      state.connection ? [state.connection.session] : [],
-    )
-    this.origins.clear()
+    const sessions = [...this.connections.values()].map((c) => c.session)
+    this.connections.clear()
     await Promise.all(
       sessions.map(
         (session) => new Promise<void>((resolve) => session.close(resolve)),
@@ -112,33 +108,8 @@ export class Http2Client {
     )
   }
 
-  private async attempt(
-    origin: string,
-    headers: http2.OutgoingHttpHeaders,
-    body: string | Uint8Array | undefined,
-    signal: AbortSignal,
-  ): Promise<Http2Response> {
-    signal.throwIfAborted()
-    const state = this.origin(origin)
-    const session = await this.acquire(state, origin, signal)
-    try {
-      return await exchange(session, headers, body, signal)
-    } finally {
-      this.release(state)
-    }
-  }
-
-  private origin(origin: string): Origin {
-    let state = this.origins.get(origin)
-    if (!state) {
-      state = { active: 0, waiters: new Set() }
-      this.origins.set(origin, state)
-    }
-    return state
-  }
-
-  private connection(state: Origin, origin: string): Connection {
-    const current = state.connection
+  private connection(origin: string): Connection {
+    const current = this.connections.get(origin)
     if (current && isOpen(current.session)) return current
 
     const session = http2.connect(origin, this.connectOptions)
@@ -152,7 +123,9 @@ export class Http2Client {
     ready.catch(() => {})
 
     const drop = () => {
-      if (state.connection?.session === session) state.connection = undefined
+      if (this.connections.get(origin)?.session === session) {
+        this.connections.delete(origin)
+      }
     }
     session.on("goaway", (_code: number, lastStreamId: number) => {
       lastStreamIds.set(session, lastStreamId)
@@ -160,54 +133,9 @@ export class Http2Client {
     })
     session.on("error", drop)
     session.on("close", drop)
-    state.connection = { session, ready }
-    return state.connection
-  }
-
-  private async acquire(
-    state: Origin,
-    origin: string,
-    signal: AbortSignal,
-  ): Promise<http2.ClientHttp2Session> {
-    while (true) {
-      const { session, ready } = this.connection(state, origin)
-      await abortable(ready, signal)
-      if (!isOpen(session)) continue
-      if (state.active < this.limit(session)) {
-        state.active++
-        return session
-      }
-      await this.waitForSlot(state, signal)
-    }
-  }
-
-  private limit(session: http2.ClientHttp2Session): number {
-    const remote = session.remoteSettings.maxConcurrentStreams ?? Infinity
-    return Math.max(1, Math.min(this.maxConcurrentStreams, remote))
-  }
-
-  private waitForSlot(state: Origin, signal: AbortSignal): Promise<void> {
-    return new Promise((resolve, reject) => {
-      signal.throwIfAborted()
-      const wake = () => {
-        signal.removeEventListener("abort", onAbort)
-        resolve()
-      }
-      const onAbort = () => {
-        state.waiters.delete(wake)
-        reject(signal.reason)
-      }
-      state.waiters.add(wake)
-      signal.addEventListener("abort", onAbort, { once: true })
-    })
-  }
-
-  private release(state: Origin): void {
-    state.active--
-    const [next] = state.waiters
-    if (!next) return
-    state.waiters.delete(next)
-    next()
+    const connection = { session, ready }
+    this.connections.set(origin, connection)
+    return connection
   }
 }
 
