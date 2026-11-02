@@ -137,11 +137,17 @@ async function* run(
 
   try {
     while (true) {
-      while (!exhausted && !failure && inFlight < concurrency) {
+      if (failure) throw failure.error
+      const entry = completed.shift()
+      if (entry) {
+        yield entry
+        continue
+      }
+      if (!exhausted && inFlight < concurrency) {
         const next = await source.next()
         if (next.done) {
           exhausted = true
-          break
+          continue
         }
         const index = pulled++
         inFlight++
@@ -158,18 +164,12 @@ async function* run(
             inFlight--
             wake()
           })
+        continue
       }
-      if (failure) throw failure.error
-      const entry = completed.shift()
-      if (entry) {
-        yield entry
-      } else if (inFlight === 0) {
-        return
-      } else {
-        await new Promise<void>((resolve) => {
-          wake = resolve
-        })
-      }
+      if (inFlight === 0) return
+      await new Promise<void>((resolve) => {
+        wake = resolve
+      })
     }
   } finally {
     await source.return(undefined)

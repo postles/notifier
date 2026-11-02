@@ -32,7 +32,11 @@ export async function startFakeHttp2Server(
     sessions.add(session)
     session.on("close", () => sessions.delete(session))
   })
-  server.on("stream", handler)
+  server.on("stream", (stream, headers) => {
+    // Clients refuse and cancel streams on purpose; tests assert on the client side.
+    stream.on("error", () => {})
+    handler(stream, headers)
+  })
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const { port } = server.address() as AddressInfo

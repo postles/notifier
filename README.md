@@ -54,7 +54,7 @@ Each result has a `status`:
 
 - `sent`: accepted by the push service; `id` holds its message id when it returns one.
 - `invalid_token`: the device or subscription is gone; stop sending to it.
-- `retryable`: a transient failure (refused stream, GOAWAY, reset, timeout, or a service-side retry reason); `retryAfter` is set when the service gave one.
+- `retryable`: a transient failure (a refused stream, a reset or failed connection, a timeout, or a service-side retry reason); `retryAfter` is set when the service gave one.
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
 

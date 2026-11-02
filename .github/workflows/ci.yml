@@ -41,4 +41,4 @@ jobs:
         run: pnpm build
 
       - name: Check package types
-        run: npx --yes @arethetypeswrong/cli --pack .
+        run: npx --yes @arethetypeswrong/cli@0.18.5 --pack .

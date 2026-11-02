@@ -172,7 +172,7 @@ export type AdmReason =
   | "InternalServerError"
 
 export type TransportReason =
-  "refused_stream" | "goaway" | "reset" | "timeout" | "connection_failed"
+  "refused_stream" | "reset" | "timeout" | "connection_failed"
 
 export type ClientReason = "not_configured"
 
