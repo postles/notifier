@@ -1,3 +1,4 @@
+import { deepMerge, type PlainObject, withoutUndefined } from "../objects"
 import {
   type ApnsLiveActivity,
   type ApnsPushType,
@@ -5,7 +6,7 @@ import {
 } from "../types"
 import { PayloadTooLargeError } from "./errors"
 
-export type ApnsPayload = Record<string, unknown>
+export type ApnsPayload = PlainObject
 
 const DEFAULT_LIMIT = 4096
 const LIMITS: Partial<Record<ApnsPushType, number>> = { voip: 5120 }
@@ -16,12 +17,12 @@ export function buildPayload(
   nowMs: number,
 ): ApnsPayload {
   const overrides = message.apns ?? {}
-  const alert = defined({
+  const alert = withoutUndefined({
     title: message.title,
     subtitle: overrides.subtitle,
     body: message.body,
   })
-  const aps = defined({
+  const aps = withoutUndefined({
     alert: Object.keys(alert).length > 0 ? alert : undefined,
     badge: message.badge,
     sound: message.sound,
@@ -42,7 +43,7 @@ export function buildPayload(
     }
     Object.assign(aps, liveActivityFields(overrides.liveActivity, nowMs))
   }
-  return merge({ ...message.data, aps }, overrides.raw ?? {})
+  return deepMerge({ ...message.data, aps }, overrides.raw ?? {})
 }
 
 export function encodePayload(
@@ -60,7 +61,7 @@ function liveActivityFields(
   activity: ApnsLiveActivity,
   nowMs: number,
 ): ApnsPayload {
-  return defined({
+  return withoutUndefined({
     event: activity.event,
     timestamp: activity.timestamp ?? Math.floor(nowMs / 1000),
     "content-state": activity.contentState,
@@ -70,30 +71,4 @@ function liveActivityFields(
       activity.event === "start" ? activity.attributesType : undefined,
     attributes: activity.event === "start" ? activity.attributes : undefined,
   })
-}
-
-function defined(fields: ApnsPayload): ApnsPayload {
-  return Object.fromEntries(
-    Object.entries(fields).filter(([, value]) => value !== undefined),
-  )
-}
-
-function merge(base: ApnsPayload, extra: ApnsPayload): ApnsPayload {
-  const merged = { ...base }
-  for (const [key, value] of Object.entries(extra)) {
-    const current = merged[key]
-    merged[key] =
-      isPlainObject(current) && isPlainObject(value)
-        ? merge(current, value)
-        : value
-  }
-  return merged
-}
-
-function isPlainObject(value: unknown): value is ApnsPayload {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Object.getPrototypeOf(value) === Object.prototype
-  )
 }
