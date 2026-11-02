@@ -1,81 +1,53 @@
 import http2 from "node:http2"
-import { performance } from "node:perf_hooks"
+import { setTimeout as delay } from "node:timers/promises"
 
 import { TransportError } from "./errors"
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
-export const DEFAULT_QUEUE_TIMEOUT_MS = 30_000
 export const DEFAULT_MAX_CONNECTIONS = 4
 export const DEFAULT_PING_INTERVAL_MS = 30_000
 export const DEFAULT_PING_TIMEOUT_MS = 5_000
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000
 export const DEFAULT_MAX_STREAMS_PER_CONNECTION = 2 ** 29
 export const DEFAULT_CLOSE_TIMEOUT_MS = 10_000
-export const ASSUMED_MAX_CONCURRENT_STREAMS = 100
+const DEFAULT_MAX_CONCURRENT_STREAMS = 100
 
-const { NGHTTP2_CANCEL, NGHTTP2_REFUSED_STREAM } = http2.constants
+const REFUSED_STREAM = http2.constants.NGHTTP2_REFUSED_STREAM
 
-const CONNECTION_FAILED = new Set([
-  "ECONNREFUSED",
-  "EHOSTUNREACH",
-  "ENETUNREACH",
-  "EAI_AGAIN",
-  "ETIMEDOUT",
-])
-
-const RESET = new Set([
-  "ECONNRESET",
-  "EPIPE",
-  "ERR_HTTP2_STREAM_ERROR",
-  "ERR_HTTP2_STREAM_CANCEL",
-  "ERR_HTTP2_SESSION_ERROR",
-])
-
-const SESSION_GONE = new Set([
-  "ERR_HTTP2_INVALID_SESSION",
-  "ERR_HTTP2_GOAWAY_SESSION",
-])
+const CONNECTION_FAILED =
+  /^(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ETIMEDOUT)$/
+const RESET =
+  /^(ECONNRESET|EPIPE|ERR_HTTP2_(STREAM_ERROR|STREAM_CANCEL|SESSION_ERROR))$/
 
 export interface Http2ClientOptions {
   /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
   connect?: http2.SecureClientSessionOptions
-  /** Limit for a request once it has a stream; waiting for a free stream has its own limit. */
+  /** Limit for the whole request, including the wait for a free stream. */
   timeoutMs?: number
-  /** Limit for waiting until a session has a free stream. */
-  queueTimeoutMs?: number
-  /** Sessions opened per origin when every open one is full. */
   maxConnections?: number
-  /** Time without traffic before a session is checked with a PING. */
   pingIntervalMs?: number
-  /** Time a PING may go unanswered before its session is destroyed. */
   pingTimeoutMs?: number
   /** Time without streams before a session is closed. */
   idleTimeoutMs?: number
-  /** Streams after which a session is retired, well before it runs out of stream IDs. */
+  /** Streams after which a session is closed, well before it runs out of IDs. */
   maxStreamsPerConnection?: number
   onEvent?: (event: Http2Event) => void
 }
 
-export type Http2Event =
-  | { type: "connect"; origin: string }
-  | { type: "settings"; origin: string; maxConcurrentStreams: number }
-  | { type: "goaway"; origin: string; code: number }
-  | {
-      type: "ping_timeout" | "idle_close" | "rotate" | "close"
-      origin: string
-    }
-
-export interface Http2OriginStats {
-  sessions: number
-  /** Streams in flight, including ones reserved for a request about to start. */
-  streams: number
-  waiting: number
+export interface Http2Event {
+  type: Http2EventType
+  origin: string
+  /** The GOAWAY error code. */
+  code?: number
 }
 
-export interface Http2CloseOptions {
-  /** Time in-flight streams get to finish before their sessions are destroyed. */
-  timeoutMs?: number
-}
+export type Http2EventType =
+  | "connect"
+  | "goaway"
+  | "ping_timeout"
+  | "idle_close"
+  | "rotate"
+  | "close"
 
 export interface Http2Request {
   method?: string
@@ -91,62 +63,43 @@ export interface Http2Response {
   body: string
 }
 
+interface Origin {
+  name: string
+  connections: Connection[]
+  waiting: PromiseWithResolvers<Connection>[]
+}
+
 interface Connection {
   origin: Origin
   session: http2.ClientHttp2Session
-  ready: boolean
-  retired: boolean
-  maxStreams: number
-  active: number
+  connected: boolean
+  inFlight: number
   opened: number
-  lastStreamId?: number
-  lastUsed: number
-  lastSeen: number
-  pinging: boolean
-  timer?: NodeJS.Timeout
-  due: number
-  done: Promise<void>
-  markDone: () => void
+  lastStreamId: number
   error?: Error
-}
-
-interface Waiter {
-  settled: boolean
-  resolve(connection: Connection): void
-  reject(error: unknown): void
-}
-
-interface Origin {
-  name: string
-  connections: Set<Connection>
-  waiters: Waiter[]
-  waiting: number
+  idle?: NodeJS.Timeout
+  ping: NodeJS.Timeout
 }
 
 export class Http2Client {
   private readonly origins = new Map<string, Origin>()
-  private readonly connectOptions: http2.SecureClientSessionOptions
-  private readonly timeoutMs: number
-  private readonly queueTimeoutMs: number
-  private readonly maxConnections: number
-  private readonly pingIntervalMs: number
-  private readonly pingTimeoutMs: number
-  private readonly idleTimeoutMs: number
-  private readonly maxStreamsPerConnection: number
+  private readonly pending = new Set<Promise<Http2Response>>()
+  private readonly options: Required<Omit<Http2ClientOptions, "onEvent">>
   private readonly onEvent?: (event: Http2Event) => void
   private closing = false
 
-  constructor(options: Http2ClientOptions = {}) {
-    this.connectOptions = options.connect ?? {}
-    this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
-    this.queueTimeoutMs = options.queueTimeoutMs ?? DEFAULT_QUEUE_TIMEOUT_MS
-    this.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS
-    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS
-    this.pingTimeoutMs = options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS
-    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
-    this.maxStreamsPerConnection =
-      options.maxStreamsPerConnection ?? DEFAULT_MAX_STREAMS_PER_CONNECTION
-    this.onEvent = options.onEvent
+  constructor({ onEvent, ...options }: Http2ClientOptions = {}) {
+    this.onEvent = onEvent
+    this.options = {
+      connect: options.connect ?? {},
+      timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      maxConnections: options.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
+      pingIntervalMs: options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS,
+      pingTimeoutMs: options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS,
+      idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+      maxStreamsPerConnection:
+        options.maxStreamsPerConnection ?? DEFAULT_MAX_STREAMS_PER_CONNECTION,
+    }
   }
 
   /** Sends one request, re-sending it once if the server refused it unprocessed. */
@@ -160,435 +113,273 @@ export class Http2Client {
       ":method": request.method ?? "POST",
       ":path": pathname + search,
     }
-    const timeoutMs = request.timeoutMs ?? this.timeoutMs
-    const attempt = async () => {
-      const connection = await this.acquire(origin, request.signal)
-      return this.exchange(
-        connection,
-        headers,
-        request.body,
-        timeoutMs,
-        request.signal,
-      )
-    }
+    const controller = new AbortController()
+    const { signal } = controller
+    const onAbort = () => controller.abort(request.signal?.reason)
+    const timer = setTimeout(() => {
+      const error = transportError("timeout", "HTTP/2 request timed out")
+      controller.abort(error)
+    }, request.timeoutMs ?? this.options.timeoutMs)
+    if (request.signal?.aborted) onAbort()
+    request.signal?.addEventListener("abort", onAbort, { once: true })
 
-    return attempt().catch((error: unknown) => {
+    const attempt = async () => {
+      const connection = await this.acquire(origin, signal)
+      return this.exchange(connection, headers, request.body, signal)
+    }
+    const pending = attempt().catch((error: unknown) => {
       if (isRefused(error)) return attempt()
       throw error
     })
-  }
-
-  stats(): Record<string, Http2OriginStats> {
-    const stats: Record<string, Http2OriginStats> = {}
-    for (const [name, origin] of this.origins) {
-      let streams = 0
-      for (const connection of origin.connections) streams += connection.active
-      stats[name] = {
-        sessions: origin.connections.size,
-        streams,
-        waiting: origin.waiting,
-      }
-    }
-    return stats
-  }
-
-  /** Stops new requests and lets in-flight streams finish, destroying sessions after `timeoutMs`. */
-  async close(options: Http2CloseOptions = {}): Promise<void> {
-    this.closing = true
-    const connections: Connection[] = []
-    for (const origin of this.origins.values()) {
-      this.rejectWaiters(origin, closedError())
-      connections.push(...origin.connections)
-    }
-    for (const connection of connections) this.retire(connection)
-    const timer = setTimeout(() => {
-      for (const { session } of connections) session.destroy()
-    }, options.timeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS)
-    await Promise.all(connections.map((connection) => connection.done))
-    clearTimeout(timer)
-  }
-
-  private acquire(name: string, signal?: AbortSignal): Promise<Connection> {
-    if (this.closing) return Promise.reject(closedError())
-    if (signal?.aborted) return Promise.reject(signal.reason)
-    const origin = this.origins.get(name) ?? emptyOrigin(name)
-    this.origins.set(name, origin)
-    const free = origin.waiting === 0 ? pick(origin) : undefined
-    if (free) {
-      this.reserve(free)
-      return Promise.resolve(free)
-    }
-
-    return new Promise((resolve, reject) => {
-      const settle = () => {
-        waiter.settled = true
-        if (--origin.waiting === 0) origin.waiters.length = 0
-        clearTimeout(timer)
-        signal?.removeEventListener("abort", onAbort)
-        this.forgetIfEmpty(origin)
-      }
-      const waiter: Waiter = {
-        settled: false,
-        resolve: (connection) => {
-          settle()
-          resolve(connection)
-        },
-        reject: (error) => {
-          settle()
-          reject(error)
-        },
-      }
-      const onAbort = () => waiter.reject(signal?.reason)
-      const timer = setTimeout(() => {
-        const message = "Timed out waiting for a free HTTP/2 stream"
-        const error = new TransportError("timeout", message, { written: false })
-        waiter.reject(error)
-      }, this.queueTimeoutMs)
-      signal?.addEventListener("abort", onAbort, { once: true })
-      origin.waiters.push(waiter)
-      origin.waiting++
-      this.pump(origin)
-    })
-  }
-
-  private async exchange(
-    connection: Connection,
-    headers: http2.OutgoingHttpHeaders,
-    body: string | Uint8Array | undefined,
-    timeoutMs: number,
-    signal: AbortSignal | undefined,
-  ): Promise<Http2Response> {
-    let stream: http2.ClientHttp2Stream | undefined
-    let timer: NodeJS.Timeout | undefined
-    let onAbort: (() => void) | undefined
+    this.pending.add(pending)
     try {
-      return await new Promise<Http2Response>((resolve, reject) => {
-        signal?.throwIfAborted()
-        const opened = open(connection.session, headers)
-        stream = opened
-        const chunks: Buffer[] = []
-        let response: http2.IncomingHttpHeaders | undefined
-        let failure: Error | undefined
-        let done = false
-        const cancel = (error: unknown) => {
-          reject(error)
-          opened.close(NGHTTP2_CANCEL)
-        }
-
-        timer = setTimeout(() => {
-          const written = opened.id !== undefined
-          const message = "HTTP/2 request timed out"
-          cancel(new TransportError("timeout", message, { written }))
-        }, timeoutMs)
-        onAbort = () => cancel(signal?.reason)
-        signal?.addEventListener("abort", onAbort, { once: true })
-
-        opened.on("response", (received) => {
-          response = received
-        })
-        opened.on("data", (chunk: Buffer) => chunks.push(chunk))
-        opened.on("end", () => {
-          if (!response) return
-          done = true
-          resolve({
-            status: Number(response[":status"]),
-            headers: response,
-            body: Buffer.concat(chunks).toString("utf8"),
-          })
-        })
-        opened.on("error", (error) => {
-          failure = error
-        })
-        opened.on("close", () => {
-          this.release(connection)
-          if (done) return
-          if (isOutOfStreams(failure)) this.retire(connection, "rotate")
-          reject(streamError(opened, failure, connection.lastStreamId))
-        })
-        opened.end(body)
-      })
+      return await pending
     } finally {
       clearTimeout(timer)
-      if (onAbort) signal?.removeEventListener("abort", onAbort)
-      if (!stream) this.release(connection)
+      request.signal?.removeEventListener("abort", onAbort)
+      this.pending.delete(pending)
     }
   }
 
-  private pump(origin: Origin): void {
-    while (origin.waiting > 0) {
-      const connection = pick(origin)
-      if (!connection) break
-      const waiter = nextWaiter(origin)
-      this.reserve(connection)
-      waiter.resolve(connection)
-    }
-    if (this.closing || origin.waiting === 0) return
+  stats(): Record<string, Record<"sessions" | "streams" | "waiting", number>> {
+    return Object.fromEntries(
+      [...this.origins.values()].map(({ name, connections, waiting }) => {
+        const streams = connections.reduce((sum, c) => sum + c.inFlight, 0)
+        const counts = { sessions: connections.length, streams }
+        return [name, { ...counts, waiting: waiting.length }]
+      }),
+    )
+  }
 
-    let live = 0
-    let expected = 0
+  /** Stops new requests, lets in-flight ones finish, then destroys every session. */
+  async close({ timeoutMs = DEFAULT_CLOSE_TIMEOUT_MS } = {}): Promise<void> {
+    this.closing = true
+    const sessions: http2.ClientHttp2Session[] = []
+    for (const { connections, waiting } of this.origins.values()) {
+      for (const waiter of waiting.splice(0)) waiter.reject(closedError())
+      for (const { session } of connections) sessions.push(session)
+    }
+    for (const session of sessions) session.close()
+    const deadline = delay(timeoutMs, undefined, { ref: false })
+    await Promise.race([Promise.allSettled(this.pending), deadline])
+    for (const session of sessions) session.destroy()
+  }
+
+  private acquire(name: string, signal: AbortSignal): Promise<Connection> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    if (this.closing) return Promise.reject(closedError())
+    const origin = this.origins.get(name) ?? newOrigin(name)
+    this.origins.set(name, origin)
+    const waiter = Promise.withResolvers<Connection>()
+    origin.waiting.push(waiter)
+    const onAbort = () => {
+      const index = origin.waiting.indexOf(waiter)
+      if (index === -1) return
+      origin.waiting.splice(index, 1)
+      waiter.reject(signal.reason)
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    this.drain(origin)
+    return waiter.promise
+  }
+
+  private drain(origin: Origin): void {
+    while (origin.waiting.length > 0) {
+      const connection = this.pick(origin)
+      if (!connection) {
+        const open = origin.connections.filter(isUsable).length
+        if (open < this.options.maxConnections) this.connect(origin)
+        return
+      }
+      connection.inFlight++
+      connection.opened++
+      clearTimeout(connection.idle)
+      origin.waiting.shift()?.resolve(connection)
+    }
+  }
+
+  private pick(origin: Origin): Connection | undefined {
+    let best: Connection | undefined
+    let bestFree = 0
     for (const connection of origin.connections) {
-      if (connection.retired) continue
-      live++
-      if (!connection.ready) expected += connection.maxStreams
+      const { session, connected, inFlight, opened } = connection
+      if (!connected || !isUsable(connection)) continue
+      if (opened >= this.options.maxStreamsPerConnection) continue
+      const limit = session.remoteSettings.maxConcurrentStreams
+      const free = (limit ?? DEFAULT_MAX_CONCURRENT_STREAMS) - inFlight
+      if (free > bestFree) [best, bestFree] = [connection, free]
     }
-    while (origin.waiting > expected && live < this.maxConnections) {
-      expected += this.connect(origin).maxStreams
-      live++
-    }
+    return best
   }
 
-  private connect(origin: Origin): Connection {
-    const session = http2.connect(origin.name, this.connectOptions)
-    const now = performance.now()
-    let markDone = () => {}
-    const done = new Promise<void>((resolve) => (markDone = resolve))
+  private connect(origin: Origin): void {
+    const { connect, pingIntervalMs } = this.options
+    const session = http2.connect(origin.name, connect)
+    const ping = setInterval(() => this.ping(connection), pingIntervalMs)
     const connection: Connection = {
       origin,
       session,
-      ready: false,
-      retired: false,
-      maxStreams: ASSUMED_MAX_CONCURRENT_STREAMS,
-      active: 0,
+      connected: false,
+      inFlight: 0,
       opened: 0,
-      lastUsed: now,
-      lastSeen: now,
-      pinging: false,
-      due: Infinity,
-      done,
-      markDone,
+      lastStreamId: Infinity,
+      ping: ping.unref(),
     }
-    origin.connections.add(connection)
+    origin.connections.push(connection)
 
-    session.on("connect", () => {
-      this.emit({ type: "connect", origin: origin.name })
-      this.schedule(connection)
-    })
-    session.on("remoteSettings", (settings: http2.Settings) => {
-      const maxConcurrentStreams =
-        settings.maxConcurrentStreams ?? ASSUMED_MAX_CONCURRENT_STREAMS
-      connection.maxStreams = maxConcurrentStreams
-      connection.ready = true
-      this.emit({ type: "settings", origin: origin.name, maxConcurrentStreams })
-      this.pump(origin)
+    session.on("remoteSettings", () => {
+      if (!connection.connected) this.emit(connection, "connect")
+      connection.connected = true
+      this.drain(origin)
     })
     session.on("goaway", (code: number, lastStreamId: number) => {
       connection.lastStreamId = lastStreamId
-      this.emit({ type: "goaway", origin: origin.name, code })
-      this.retire(connection)
-      this.pump(origin)
+      this.emit(connection, "goaway", code)
+      process.nextTick(() => this.release(connection, 0))
     })
-    session.on("error", (error: Error) => {
-      connection.error = error
+    session.on("error", (error: Error) => (connection.error = error))
+    session.on("close", () => {
+      this.forget(connection)
+      this.emit(connection, "close")
+      if (connection.connected) return this.drain(origin)
+      const { error: cause } = connection
+      const message = cause?.message ?? "HTTP/2 connection failed"
+      const error = transportError("connection_failed", message, cause)
+      for (const waiter of origin.waiting.splice(0)) waiter.reject(error)
     })
-    session.on("close", () => this.closed(connection))
-    return connection
   }
 
-  private closed(connection: Connection): void {
-    const { origin } = connection
-    if (!origin.connections.delete(connection)) return
-    clearTimeout(connection.timer)
-    connection.markDone()
-    this.emit({ type: "close", origin: origin.name })
-    if (!connection.ready && origin.connections.size === 0) {
-      const message = "HTTP/2 session closed"
-      const error = connection.error
-        ? toTransportError(connection.error, false)
-        : new TransportError("reset", message, { written: false })
-      this.rejectWaiters(origin, error)
-    } else {
-      this.pump(origin)
+  private exchange(
+    connection: Connection,
+    headers: http2.OutgoingHttpHeaders,
+    body: string | Uint8Array | undefined,
+    signal: AbortSignal,
+  ): Promise<Http2Response> {
+    return new Promise((resolve, reject) => {
+      let stream: http2.ClientHttp2Stream
+      try {
+        stream = connection.session.request(headers, { signal })
+      } catch (error) {
+        this.release(connection)
+        const closed = transportError("refused_stream", "HTTP/2 session closed")
+        return reject(isUsable(connection) ? error : closed)
+      }
+      const chunks: Buffer[] = []
+      let response: http2.IncomingHttpHeaders | undefined
+      let ended = false
+      let failure: Error | undefined
+      stream.on("response", (received) => (response = received))
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk))
+      stream.on("end", () => (ended = true))
+      stream.on("error", (error) => (failure = error))
+      stream.on("close", () => {
+        this.release(connection)
+        if (signal.aborted) return reject(aborted(signal.reason, stream))
+        if (!response || !ended) {
+          return reject(this.streamError(connection, stream, failure))
+        }
+        const status = Number(response[":status"])
+        const text = Buffer.concat(chunks).toString("utf8")
+        resolve({ status, headers: response, body: text })
+      })
+      stream.end(body)
+    })
+  }
+
+  private release(connection: Connection, finished = 1): void {
+    connection.inFlight -= finished
+    const { opened } = connection
+    if (opened >= this.options.maxStreamsPerConnection) this.rotate(connection)
+    if (connection.inFlight === 0 && !isUsable(connection)) {
+      this.forget(connection)
+    } else if (connection.inFlight === 0 && finished > 0) {
+      connection.idle = setTimeout(() => {
+        this.emit(connection, "idle_close")
+        connection.session.close()
+        this.forget(connection)
+      }, this.options.idleTimeoutMs).unref()
     }
-    this.forgetIfEmpty(origin)
-  }
-
-  private reserve(connection: Connection): void {
-    connection.active++
-    connection.opened++
-    connection.lastUsed = connection.lastSeen = performance.now()
-    if (connection.opened >= this.maxStreamsPerConnection) {
-      this.retire(connection, "rotate")
-    }
-  }
-
-  private release(connection: Connection): void {
-    connection.active--
-    connection.lastUsed = connection.lastSeen = performance.now()
-    if (connection.active > 0) {
-      this.pump(connection.origin)
-    } else if (connection.retired) {
-      this.finish(connection)
-    } else {
-      this.schedule(connection)
-      this.pump(connection.origin)
-    }
-  }
-
-  private retire(connection: Connection, type?: "rotate" | "idle_close"): void {
-    if (connection.retired) return
-    connection.retired = true
-    if (type) this.emit({ type, origin: connection.origin.name })
-    if (connection.active === 0) this.finish(connection)
-  }
-
-  private finish(connection: Connection): void {
-    connection.session.close()
-    this.closed(connection)
-  }
-
-  private schedule(connection: Connection): void {
-    if (connection.retired) return
-    const { active, lastSeen, lastUsed, pinging } = connection
-    const pingDue = pinging ? Infinity : lastSeen + this.pingIntervalMs
-    const idleDue = active === 0 ? lastUsed + this.idleTimeoutMs : Infinity
-    const due = Math.min(pingDue, idleDue)
-    if (due >= connection.due) return
-    clearTimeout(connection.timer)
-    connection.due = due
-    const delay = Math.max(0, due - performance.now())
-    connection.timer = setTimeout(() => this.check(connection), delay)
-    connection.timer.unref()
-  }
-
-  private check(connection: Connection): void {
-    connection.due = Infinity
-    if (connection.retired || connection.session.destroyed) return
-    const now = performance.now()
-    if (
-      connection.active === 0 &&
-      now - connection.lastUsed >= this.idleTimeoutMs
-    ) {
-      this.retire(connection, "idle_close")
-      return
-    }
-    if (now - connection.lastSeen >= this.pingIntervalMs) this.ping(connection)
-    this.schedule(connection)
+    this.drain(connection.origin)
   }
 
   private ping(connection: Connection): void {
-    const { session, origin } = connection
-    connection.pinging = true
+    const { session } = connection
+    if (!connection.connected || !isUsable(connection)) return
     const timer = setTimeout(() => {
-      this.emit({ type: "ping_timeout", origin: origin.name })
+      this.emit(connection, "ping_timeout")
       session.destroy()
-      this.closed(connection)
-    }, this.pingTimeoutMs)
-    timer.unref()
-    session.ping((error) => {
-      clearTimeout(timer)
-      connection.pinging = false
-      if (error) return
-      connection.lastSeen = performance.now()
-      this.schedule(connection)
-    })
+    }, this.options.pingTimeoutMs).unref()
+    session.ping(() => clearTimeout(timer))
   }
 
-  private rejectWaiters(origin: Origin, error: unknown): void {
-    while (origin.waiting > 0) nextWaiter(origin).reject(error)
+  private rotate(connection: Connection): void {
+    if (!isUsable(connection)) return
+    this.emit(connection, "rotate")
+    connection.session.close()
   }
 
-  private forgetIfEmpty(origin: Origin): void {
-    if (origin.connections.size > 0 || origin.waiting > 0) return
-    if (this.origins.get(origin.name) !== origin) return
-    this.origins.delete(origin.name)
-  }
-
-  private emit(event: Http2Event): void {
-    try {
-      this.onEvent?.(event)
-    } catch {
-      // A throwing listener must not take the session down with it.
+  private forget(connection: Connection): void {
+    clearInterval(connection.ping)
+    clearTimeout(connection.idle)
+    const { origin } = connection
+    const index = origin.connections.indexOf(connection)
+    if (index !== -1) origin.connections.splice(index, 1)
+    if (origin.connections.length === 0 && origin.waiting.length === 0) {
+      this.origins.delete(origin.name)
     }
   }
-}
 
-function emptyOrigin(name: string): Origin {
-  return { name, connections: new Set(), waiters: [], waiting: 0 }
-}
-
-function pick(origin: Origin): Connection | undefined {
-  let best: Connection | undefined
-  let bestFree = 0
-  for (const connection of origin.connections) {
-    if (!connection.ready || connection.retired) continue
-    const free = connection.maxStreams - connection.active
-    if (free > bestFree) {
-      best = connection
-      bestFree = free
+  private streamError(
+    connection: Connection,
+    stream: http2.ClientHttp2Stream,
+    failure: Error | undefined,
+  ): Error {
+    const code = (failure as NodeJS.ErrnoException | undefined)?.code ?? ""
+    const outOfStreams = code === "ERR_HTTP2_OUT_OF_STREAMS"
+    if (outOfStreams) this.rotate(connection)
+    const aboveGoaway = (stream.id ?? Infinity) > connection.lastStreamId
+    if (outOfStreams || aboveGoaway || stream.rstCode === REFUSED_STREAM) {
+      return transportError("refused_stream", "HTTP/2 stream refused", failure)
     }
+    if (failure && !CONNECTION_FAILED.test(code) && !RESET.test(code)) {
+      return failure
+    }
+    const reason = CONNECTION_FAILED.test(code) ? "connection_failed" : "reset"
+    const message = failure?.message ?? `HTTP/2 stream reset ${stream.rstCode}`
+    return transportError(reason, message, failure, stream.id !== undefined)
   }
-  return best
-}
 
-function nextWaiter(origin: Origin): Waiter {
-  let waiter = origin.waiters.shift()
-  while (waiter?.settled) waiter = origin.waiters.shift()
-  if (!waiter) throw new Error("HTTP/2 waiter count is out of sync")
-  return waiter
-}
-
-function open(
-  session: http2.ClientHttp2Session,
-  headers: http2.OutgoingHttpHeaders,
-): http2.ClientHttp2Stream {
-  try {
-    return session.request(headers)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? ""
-    if (!SESSION_GONE.has(code)) throw error
-    throw new TransportError("refused_stream", "HTTP/2 session closed", {
-      cause: error,
-      written: false,
-    })
+  private emit(connection: Connection, type: Http2EventType, code?: number) {
+    this.onEvent?.({ type, origin: connection.origin.name, code })
   }
 }
 
-function streamError(
-  stream: http2.ClientHttp2Stream,
-  failure: Error | undefined,
-  lastStreamId: number | undefined,
-): Error {
-  const unprocessed =
-    lastStreamId !== undefined && (stream.id ?? Infinity) > lastStreamId
-  if (
-    stream.rstCode === NGHTTP2_REFUSED_STREAM ||
-    unprocessed ||
-    isOutOfStreams(failure)
-  ) {
-    return new TransportError("refused_stream", "HTTP/2 stream was refused", {
-      cause: failure,
-      written: false,
-    })
-  }
-  const written = stream.id !== undefined
-  if (failure) return toTransportError(failure, written)
-  const message = `HTTP/2 stream closed with code ${stream.rstCode}`
-  return new TransportError("reset", message, { written })
+function newOrigin(name: string): Origin {
+  return { name, connections: [], waiting: [] }
 }
 
-function toTransportError(error: Error, written: boolean): Error {
-  const code = (error as NodeJS.ErrnoException).code ?? ""
-  if (CONNECTION_FAILED.has(code)) {
-    return new TransportError("connection_failed", error.message, {
-      cause: error,
-      written,
-    })
+function isUsable({ session }: Connection): boolean {
+  return !session.closed && !session.destroyed
+}
+
+function aborted(reason: unknown, stream: http2.ClientHttp2Stream): unknown {
+  if (!(reason instanceof TransportError) || stream.id === undefined) {
+    return reason
   }
-  if (RESET.has(code)) {
-    return new TransportError("reset", error.message, { cause: error, written })
-  }
-  return error
+  return transportError("timeout", reason.message, reason, true)
+}
+
+function transportError(
+  reason: TransportError["reason"],
+  message: string,
+  cause?: unknown,
+  written = false,
+): TransportError {
+  return new TransportError(reason, message, { cause, written })
 }
 
 function closedError(): TransportError {
-  return new TransportError("refused_stream", "HTTP/2 client is closed", {
-    written: false,
-  })
-}
-
-function isOutOfStreams(error: Error | undefined): boolean {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code
-  return code === "ERR_HTTP2_OUT_OF_STREAMS"
+  return transportError("refused_stream", "HTTP/2 client is closed")
 }
 
 function isRefused(error: unknown): boolean {

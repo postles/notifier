@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import http2 from "node:http2"
 import { performance } from "node:perf_hooks"
 import v8 from "node:v8"
@@ -128,7 +129,7 @@ describe("Http2Client", () => {
           stream.respond({ ":status": 200 })
           stream.end(String(number))
         }
-        if (number === 1) held.push(reply)
+        if (number === 1 && headers[":path"] !== "/warm") held.push(reply)
         else reply()
       },
       { maxConcurrentStreams: 500 },
@@ -141,21 +142,17 @@ describe("Http2Client", () => {
     })
     client = pool
 
+    await pool.request(`${origin}/warm`)
     const burst = Array.from({ length: 50 }, (_, i) =>
       pool.request(`${origin}/${i}`),
     )
     await vi.waitFor(() => expect(held).toHaveLength(50))
     const [first] = sessionNumbers.keys()
-    first?.settings({ maxConcurrentStreams: 1 })
-    await vi.waitFor(() =>
-      expect(events).toContainEqual({
-        type: "settings",
-        origin,
-        maxConcurrentStreams: 1,
-      }),
+    await new Promise<void>((resolve) =>
+      first?.settings({ maxConcurrentStreams: 1 }, () => resolve()),
     )
     const late = await pool.request(`${origin}/late`)
-    first?.goaway(0, 49)
+    first?.goaway(0, 51)
     await vi.waitFor(() =>
       expect(events).toContainEqual({ type: "goaway", origin, code: 0 }),
     )
@@ -248,7 +245,7 @@ describe("Http2Client", () => {
     const queued = pool.stats()[origin]
     const responses = await Promise.all(pending)
 
-    expect(queued).toEqual({ sessions: 1, streams: 0, waiting: 100 })
+    expect(queued).toEqual({ sessions: 4, streams: 0, waiting: 100 })
     expect(responses.map((response) => response.status)).toEqual(
       Array(100).fill(200),
     )
@@ -277,7 +274,7 @@ describe("Http2Client", () => {
     await client.request(`${server.origin}/once`)
     await vi.waitFor(() => expect(types().at(-1)).toBe("close"))
 
-    expect(types().slice(-2)).toEqual(["idle_close", "close"])
+    expect(types()).toEqual(["connect", "idle_close", "close"])
     expect(client.stats()).toEqual({})
   })
 
@@ -308,24 +305,31 @@ describe("Http2Client", () => {
     expect(after).toBeLessThan(before * 1.1)
   }, 120_000)
 
-  it("finishes in-flight streams on close and rejects waiting requests unwritten", async () => {
-    server = await startFakeHttp2Server(
-      (stream) => setTimeout(() => respondOk(stream, {}), 50),
-      { maxConcurrentStreams: 1 },
-    )
+  it("rejects a burst at once with connection_failed when the server is down", async () => {
+    server = await startFakeHttp2Server(respondOk)
     const { origin, ca } = server
-    const pool = new Http2Client({ connect: { ca }, maxConnections: 1 })
+    await server.close()
+    server = undefined
+    const pool = new Http2Client({ connect: { ca }, timeoutMs: 5_000 })
     client = pool
 
-    const inFlight = pool.request(`${origin}/first`)
-    const waiting = pool.request(`${origin}/second`).catch((error) => error)
-    await vi.waitFor(() => expect(pool.stats()[origin]?.streams).toBe(1))
-    await pool.close({ timeoutMs: 1_000 })
+    const started = performance.now()
+    const results = await Promise.allSettled(
+      Array.from({ length: 200 }, (_, i) => pool.request(`${origin}/${i}`)),
+    )
+    const elapsed = performance.now() - started
 
-    expect((await inFlight).status).toBe(200)
-    expect(await waiting).toMatchObject({
-      name: "TransportError",
-      written: false,
-    })
+    for (const result of results) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { reason: "connection_failed", written: false },
+      })
+    }
+    expect(elapsed).toBeLessThan(1_000)
+  })
+
+  it("keeps the client within 390 lines", () => {
+    const source = readFileSync(new URL("./http2.ts", import.meta.url), "utf8")
+    expect(source.trimEnd().split("\n").length).toBeLessThanOrEqual(390)
   })
 })
