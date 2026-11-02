@@ -127,4 +127,24 @@ describe("createPushClient", () => {
     expect(maxInFlight).toBe(2)
     expect(pulled).toBeLessThanOrEqual(4)
   })
+
+  it("sendStream yields finished results while the source is idle", async () => {
+    let resume = () => {}
+    const idle = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    async function* targets(): AsyncGenerator<PushTarget> {
+      yield apns("a")
+      await idle
+      yield apns("b")
+    }
+    const client = createClient({ apns: delayed(0) })
+    const stream = client.sendStream(targets(), {})[Symbol.asyncIterator]()
+
+    const first = await stream.next()
+    resume()
+    await stream.return?.()
+
+    expect(first.value).toEqual({ status: "sent", target: apns("a") })
+  })
 })

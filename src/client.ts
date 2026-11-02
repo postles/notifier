@@ -129,11 +129,30 @@ async function* run(
     yield* targets
   })()
   const completed: Array<[number, SendResult]> = []
+  let pull: Promise<IteratorResult<PushTarget, void>> | undefined
   let failure: { error: unknown } | undefined
   let wake = () => {}
   let inFlight = 0
   let pulled = 0
   let exhausted = false
+
+  const start = (target: PushTarget) => {
+    const index = pulled++
+    inFlight++
+    send(target)
+      .then(
+        (result) => {
+          completed.push([index, result])
+        },
+        (error: unknown) => {
+          failure ??= { error }
+        },
+      )
+      .finally(() => {
+        inFlight--
+        wake()
+      })
+  }
 
   try {
     while (true) {
@@ -143,36 +162,26 @@ async function* run(
         yield entry
         continue
       }
-      if (!exhausted && inFlight < concurrency) {
-        const next = await source.next()
-        if (next.done) {
-          exhausted = true
-          continue
-        }
-        const index = pulled++
-        inFlight++
-        send(next.value)
-          .then(
-            (result) => {
-              completed.push([index, result])
-            },
-            (error: unknown) => {
-              failure ??= { error }
-            },
-          )
-          .finally(() => {
-            inFlight--
-            wake()
-          })
-        continue
-      }
-      if (inFlight === 0) return
-      await new Promise<void>((resolve) => {
-        wake = resolve
+      if (!exhausted && inFlight < concurrency) pull ??= source.next()
+      if (!pull && inFlight === 0) return
+
+      const settled = new Promise<undefined>((resolve) => {
+        wake = () => resolve(undefined)
       })
+      const next = await Promise.race(pull ? [pull, settled] : [settled])
+      if (!next) continue
+      pull = undefined
+      if (next.done) exhausted = true
+      else start(next.value)
     }
   } finally {
-    await source.return(undefined)
+    const closing = source.return(undefined)
+    if (pull) {
+      pull.catch(() => {})
+      closing.catch(() => {})
+    } else {
+      await closing
+    }
   }
 }
 
