@@ -2,7 +2,7 @@ import {
   type AdmTarget,
   type ApnsTarget,
   type FcmTarget,
-  type PushSubscription,
+  type WebPushSubscription,
   type WebTarget,
 } from "./types"
 
@@ -17,7 +17,7 @@ export function fcm(token: string): FcmTarget {
   return { platform: "fcm", token }
 }
 
-export function web(subscription: PushSubscription): WebTarget {
+export function web(subscription: WebPushSubscription): WebTarget {
   return { platform: "web", subscription }
 }
 

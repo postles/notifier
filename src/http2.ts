@@ -1,12 +1,31 @@
 import http2 from "node:http2"
 
-import { type TransportReason } from "./types"
+import { TransportError } from "./errors"
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+
+const { NGHTTP2_REFUSED_STREAM } = http2.constants
+
+const CONNECTION_FAILED = new Set([
+  "ECONNREFUSED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+])
+
+const RESET = new Set([
+  "ECONNRESET",
+  "EPIPE",
+  "ERR_HTTP2_STREAM_ERROR",
+  "ERR_HTTP2_STREAM_CANCEL",
+  "ERR_HTTP2_SESSION_ERROR",
+])
 
 export interface Http2ClientOptions {
   /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
   connect?: http2.SecureClientSessionOptions
+  /** Limit for the whole request, including time spent waiting for a stream. */
   timeoutMs?: number
   /** Upper bound on streams per session; the server's own limit also applies. */
   maxConcurrentStreams?: number
@@ -26,11 +45,18 @@ export interface Http2Response {
   body: string
 }
 
-interface Origin {
-  session?: http2.ClientHttp2Session
-  active: number
-  waiters: Array<() => void>
+interface Connection {
+  session: http2.ClientHttp2Session
+  ready: Promise<void>
 }
+
+interface Origin {
+  connection?: Connection
+  active: number
+  waiters: Set<() => void>
+}
+
+const lastStreamIds = new WeakMap<http2.ClientHttp2Session, number>()
 
 export class Http2Client {
   private readonly origins = new Map<string, Origin>()
@@ -44,29 +70,39 @@ export class Http2Client {
     this.maxConcurrentStreams = options.maxConcurrentStreams ?? Infinity
   }
 
+  /** Sends one request, re-sending it once if the server refused it unprocessed. */
   async request(
     url: string | URL,
     request: Http2Request = {},
   ): Promise<Http2Response> {
-    request.signal?.throwIfAborted()
+    const timeout = AbortSignal.timeout(request.timeoutMs ?? this.timeoutMs)
+    const signal = request.signal
+      ? AbortSignal.any([request.signal, timeout])
+      : timeout
     const { origin, pathname, search } = new URL(url)
-    const state = this.origin(origin)
-    await this.acquire(state, request.signal)
     const headers = {
       ...request.headers,
       ":method": request.method ?? "POST",
       ":path": pathname + search,
     }
+    const attempt = () => this.attempt(origin, headers, request.body, signal)
+
     try {
-      return await this.send(origin, headers, request)
-    } finally {
-      this.release(state)
+      return await attempt().catch((error: unknown) => {
+        if (isRefused(error)) return attempt()
+        throw error
+      })
+    } catch (error) {
+      if (!timeout.aborted || request.signal?.aborted) throw error
+      throw new TransportError("timeout", "HTTP/2 request timed out", {
+        cause: error,
+      })
     }
   }
 
   async close(): Promise<void> {
     const sessions = [...this.origins.values()].flatMap((state) =>
-      state.session ? [state.session] : [],
+      state.connection ? [state.connection.session] : [],
     )
     this.origins.clear()
     await Promise.all(
@@ -76,158 +112,185 @@ export class Http2Client {
     )
   }
 
+  private async attempt(
+    origin: string,
+    headers: http2.OutgoingHttpHeaders,
+    body: string | Uint8Array | undefined,
+    signal: AbortSignal,
+  ): Promise<Http2Response> {
+    signal.throwIfAborted()
+    const state = this.origin(origin)
+    const session = await this.acquire(state, origin, signal)
+    try {
+      return await exchange(session, headers, body, signal)
+    } finally {
+      this.release(state)
+    }
+  }
+
   private origin(origin: string): Origin {
     let state = this.origins.get(origin)
     if (!state) {
-      state = { active: 0, waiters: [] }
+      state = { active: 0, waiters: new Set() }
       this.origins.set(origin, state)
     }
     return state
   }
 
-  private session(origin: string): http2.ClientHttp2Session {
-    const state = this.origin(origin)
-    const existing = state.session
-    if (existing && !existing.closed && !existing.destroyed) return existing
+  private connection(state: Origin, origin: string): Connection {
+    const current = state.connection
+    if (current && isOpen(current.session)) return current
 
     const session = http2.connect(origin, this.connectOptions)
+    const ready = new Promise<void>((resolve, reject) => {
+      session.once("remoteSettings", () => resolve())
+      session.once("error", (error) => reject(toTransportError(error)))
+      session.once("close", () =>
+        reject(new TransportError("reset", "HTTP/2 session closed")),
+      )
+    })
+    ready.catch(() => {})
+
     const drop = () => {
-      if (state.session === session) state.session = undefined
+      if (state.connection?.session === session) state.connection = undefined
     }
-    session.on("goaway", drop)
+    session.on("goaway", (_code: number, lastStreamId: number) => {
+      lastStreamIds.set(session, lastStreamId)
+      drop()
+    })
     session.on("error", drop)
     session.on("close", drop)
-    state.session = session
-    return session
+    state.connection = { session, ready }
+    return state.connection
   }
 
-  private limit(state: Origin): number {
-    const remote = state.session?.remoteSettings.maxConcurrentStreams
-    return Math.max(1, Math.min(this.maxConcurrentStreams, remote ?? Infinity))
-  }
-
-  private async acquire(state: Origin, signal?: AbortSignal): Promise<void> {
-    if (state.active < this.limit(state)) {
-      state.active++
-      return
-    }
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        state.waiters.splice(state.waiters.indexOf(waiter), 1)
-        reject(signal?.reason)
+  private async acquire(
+    state: Origin,
+    origin: string,
+    signal: AbortSignal,
+  ): Promise<http2.ClientHttp2Session> {
+    while (true) {
+      const { session, ready } = this.connection(state, origin)
+      await abortable(ready, signal)
+      if (!isOpen(session)) continue
+      if (state.active < this.limit(session)) {
+        state.active++
+        return session
       }
-      const waiter = () => {
-        signal?.removeEventListener("abort", onAbort)
+      await this.waitForSlot(state, signal)
+    }
+  }
+
+  private limit(session: http2.ClientHttp2Session): number {
+    const remote = session.remoteSettings.maxConcurrentStreams ?? Infinity
+    return Math.max(1, Math.min(this.maxConcurrentStreams, remote))
+  }
+
+  private waitForSlot(state: Origin, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted()
+      const wake = () => {
+        signal.removeEventListener("abort", onAbort)
         resolve()
       }
-      state.waiters.push(waiter)
-      signal?.addEventListener("abort", onAbort, { once: true })
+      const onAbort = () => {
+        state.waiters.delete(wake)
+        reject(signal.reason)
+      }
+      state.waiters.add(wake)
+      signal.addEventListener("abort", onAbort, { once: true })
     })
   }
 
   private release(state: Origin): void {
-    const next = state.waiters.shift()
-    if (next) next()
-    else state.active--
+    state.active--
+    const [next] = state.waiters
+    if (!next) return
+    state.waiters.delete(next)
+    next()
   }
+}
 
-  private open(
-    origin: string,
-    headers: http2.OutgoingHttpHeaders,
-    signal?: AbortSignal,
-  ): http2.ClientHttp2Stream {
-    try {
-      return this.session(origin).request(headers, { signal })
-    } catch (error) {
-      if (!isClosedSessionError(error)) throw error
-      this.origin(origin).session = undefined
-      return this.session(origin).request(headers, { signal })
-    }
-  }
+function exchange(
+  session: http2.ClientHttp2Session,
+  headers: http2.OutgoingHttpHeaders,
+  body: string | Uint8Array | undefined,
+  signal: AbortSignal,
+): Promise<Http2Response> {
+  return new Promise((resolve, reject) => {
+    const stream = session.request(headers, { signal })
+    const chunks: Buffer[] = []
+    let response: http2.IncomingHttpHeaders | undefined
+    let failure: Error | undefined
 
-  private send(
-    origin: string,
-    headers: http2.OutgoingHttpHeaders,
-    request: Http2Request,
-  ): Promise<Http2Response> {
-    return new Promise((resolve, reject) => {
-      const stream = this.open(origin, headers, request.signal)
-      const chunks: Buffer[] = []
-      let response: http2.IncomingHttpHeaders | undefined
-
-      const finish = () => {
-        if (!response) return
-        resolve({
-          status: Number(response[":status"]),
-          headers: response,
-          body: Buffer.concat(chunks).toString("utf8"),
-        })
-      }
-
-      stream.setTimeout(request.timeoutMs ?? this.timeoutMs, () => {
-        reject(new DOMException("HTTP/2 request timed out", "TimeoutError"))
-        stream.close(http2.constants.NGHTTP2_CANCEL)
-      })
-      stream.on("response", (headers) => {
-        response = headers
-      })
-      stream.on("data", (chunk: Buffer) => chunks.push(chunk))
-      stream.on("end", finish)
-      stream.on("error", reject)
-      stream.on("close", () => {
-        if (stream.rstCode === http2.constants.NGHTTP2_NO_ERROR) finish()
-        reject(streamClosedError(stream.rstCode))
-      })
-      stream.end(request.body)
+    stream.on("response", (received) => {
+      response = received
     })
-  }
-}
-
-const CONNECTION_FAILED = [
-  "econnrefused",
-  "ehostunreach",
-  "enetunreach",
-  "eai_again",
-]
-
-const RESET = [
-  "econnreset",
-  "epipe",
-  "socket hang up",
-  "stream closed",
-  "err_http2_stream_error",
-  "err_http2_session_error",
-  "err_http2_invalid_session",
-]
-
-function isClosedSessionError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return (
-    code === "ERR_HTTP2_GOAWAY_SESSION" || code === "ERR_HTTP2_INVALID_SESSION"
-  )
-}
-
-function streamClosedError(rstCode: number): Error {
-  const refused = rstCode === http2.constants.NGHTTP2_REFUSED_STREAM
-  const error = new Error(`HTTP/2 stream closed with code ${rstCode}`)
-  return Object.assign(error, {
-    code: refused ? "NGHTTP2_REFUSED_STREAM" : "ERR_HTTP2_STREAM_ERROR",
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk))
+    stream.on("end", () => {
+      if (!response) return
+      resolve({
+        status: Number(response[":status"]),
+        headers: response,
+        body: Buffer.concat(chunks).toString("utf8"),
+      })
+    })
+    stream.on("error", (error) => {
+      failure = error
+    })
+    stream.on("close", () => {
+      reject(streamError(stream, failure, lastStreamIds.get(session)))
+    })
+    stream.end(body)
   })
 }
 
-/** Maps a transport failure to a retryable reason, or `undefined` when it is not one. */
-export function classifyTransportError(
-  error: unknown,
-): TransportReason | undefined {
-  if (!(error instanceof Error) || error.name === "AbortError") return undefined
-  if (error.name === "TimeoutError") return "timeout"
-  const code = String((error as { code?: unknown }).code ?? "")
-  const text = `${code} ${error.message}`.toLowerCase()
-  const has = (patterns: string[]) => patterns.some((p) => text.includes(p))
-  if (text.includes("refused_stream")) return "refused_stream"
-  if (text.includes("goaway")) return "goaway"
-  if (has(["timeout", "etimedout"])) return "timeout"
-  if (has(CONNECTION_FAILED)) return "connection_failed"
-  if (has(RESET)) return "reset"
-  return undefined
+function streamError(
+  stream: http2.ClientHttp2Stream,
+  failure: Error | undefined,
+  lastStreamId: number | undefined,
+): Error {
+  if (failure?.name === "AbortError") return failure
+  const unprocessed =
+    lastStreamId !== undefined && (stream.id ?? Infinity) > lastStreamId
+  if (stream.rstCode === NGHTTP2_REFUSED_STREAM || unprocessed) {
+    return new TransportError("refused_stream", "HTTP/2 stream was refused", {
+      cause: failure,
+    })
+  }
+  if (failure) return toTransportError(failure)
+  const message = `HTTP/2 stream closed with code ${stream.rstCode}`
+  return new TransportError("reset", message)
+}
+
+function toTransportError(error: Error): Error {
+  const code = (error as NodeJS.ErrnoException).code ?? ""
+  if (CONNECTION_FAILED.has(code)) {
+    return new TransportError("connection_failed", error.message, {
+      cause: error,
+    })
+  }
+  if (RESET.has(code)) {
+    return new TransportError("reset", error.message, { cause: error })
+  }
+  return error
+}
+
+function isRefused(error: unknown): boolean {
+  return error instanceof TransportError && error.reason === "refused_stream"
+}
+
+function isOpen(session: http2.ClientHttp2Session): boolean {
+  return !session.closed && !session.destroyed
+}
+
+function abortable(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort))
+  })
 }

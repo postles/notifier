@@ -4,6 +4,8 @@ export type JwtAlgorithm = "ES256" | "RS256"
 
 export type JwtClaims = Record<string, unknown>
 
+const KEY_TYPES = { ES256: "ec", RS256: "rsa" } as const
+
 export interface SignJwtOptions {
   algorithm: JwtAlgorithm
   key: string | KeyObject
@@ -30,7 +32,7 @@ export function toPrivateKey(key: string | KeyObject): KeyObject {
 export function signJwt(options: SignJwtOptions): string {
   const header = { alg: options.algorithm, typ: "JWT", kid: options.keyId }
   const input = `${encode(header)}.${encode(options.claims)}`
-  const key = toPrivateKey(options.key)
+  const key = signingKey(options.key, options.algorithm)
   const signature = sign(
     "sha256",
     Buffer.from(input),
@@ -47,7 +49,7 @@ export class JwtCache {
 
   constructor(options: JwtCacheOptions) {
     this.options = options
-    this.key = toPrivateKey(options.key)
+    this.key = signingKey(options.key, options.algorithm)
   }
 
   get(): string {
@@ -66,6 +68,17 @@ export class JwtCache {
     this.refreshAt = (expiresAt - refreshBefore) * 1000
     return this.token
   }
+}
+
+function signingKey(key: string | KeyObject, algorithm: JwtAlgorithm) {
+  const keyObject = toPrivateKey(key)
+  const actual = keyObject.asymmetricKeyType ?? keyObject.type
+  if (actual !== KEY_TYPES[algorithm]) {
+    throw new TypeError(
+      `${algorithm} needs a "${KEY_TYPES[algorithm]}" key, got "${actual}"`,
+    )
+  }
+  return keyObject
 }
 
 function encode(value: unknown): string {

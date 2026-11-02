@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 
 import { type Adapter } from "./adapter"
+import { normalizePem } from "./jwt"
 import { type Platform } from "./types"
 
 interface PoolEntry {
@@ -15,7 +16,7 @@ export interface AdapterLease {
 
 const pool = new Map<string, PoolEntry>()
 
-export function credentialKey(platform: Platform, config: unknown): string {
+function credentialKey(platform: Platform, config: unknown): string {
   const hash = createHash("sha256").update(stableStringify(config))
   return `${platform}:${hash.digest("hex")}`
 }
@@ -50,6 +51,9 @@ export function leaseAdapter(
 
 function stableStringify(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`
+  if (typeof value === "string" && value.includes("-----BEGIN")) {
+    return JSON.stringify(normalizePem(value))
+  }
   if (value === null || typeof value !== "object") return JSON.stringify(value)
   const fields = Object.entries(value)
     .filter(([, v]) => v !== undefined)

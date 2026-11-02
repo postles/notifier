@@ -10,7 +10,7 @@ export interface AdapterSendOptions {
   signal?: AbortSignal
 }
 
-/** Sends to one platform; per-target failures resolve as results and only transport errors throw. */
+/** Sends to one platform; per-target failures resolve as results, and unreachable services throw `TransportError`. */
 export interface Adapter<T extends PushTarget = PushTarget> {
   send(
     target: T,
@@ -23,5 +23,3 @@ export interface Adapter<T extends PushTarget = PushTarget> {
 export type AdapterFactory<P extends Platform> = (
   config: PlatformConfigs[P],
 ) => Adapter<Extract<PushTarget, { platform: P }>>
-
-export const adapterFactories: { [P in Platform]?: AdapterFactory<P> } = {}

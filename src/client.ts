@@ -1,5 +1,5 @@
-import { type Adapter, type AdapterFactory, adapterFactories } from "./adapter"
-import { classifyTransportError } from "./http2"
+import { type Adapter, type AdapterFactory } from "./adapter"
+import { TransportError } from "./errors"
 import { type AdapterLease, leaseAdapter } from "./pool"
 import {
   type Platform,
@@ -14,9 +14,21 @@ import {
 
 export const DEFAULT_CONCURRENCY = 100
 
-type Settled = readonly [id: number, result: SendResult]
+const notConfigured = (): Adapter => ({
+  async send(target) {
+    return { status: "rejected", reason: "not_configured", target }
+  },
+  async close() {},
+})
 
-const PLATFORMS: readonly Platform[] = ["apns", "fcm", "web", "adm"]
+const factories = {
+  apns: notConfigured,
+  fcm: notConfigured,
+  web: notConfigured,
+  adm: notConfigured,
+} satisfies { [P in Platform]: AdapterFactory<P> }
+
+const PLATFORMS = Object.keys(factories) as Platform[]
 
 export function createPushClient(config: PushClientConfig): PushClient {
   const leases = PLATFORMS.flatMap((platform) => {
@@ -36,8 +48,8 @@ function leasePlatform<P extends Platform>(
   config: Partial<PlatformConfigs>,
 ): AdapterLease | undefined {
   const platformConfig: PlatformConfigs[P] | undefined = config[platform]
-  const factory: AdapterFactory<P> | undefined = adapterFactories[platform]
-  if (!platformConfig || !factory) return undefined
+  if (!platformConfig) return undefined
+  const factory: AdapterFactory<P> = factories[platform]
   return leaseAdapter(platform, platformConfig, () => factory(platformConfig))
 }
 
@@ -61,12 +73,12 @@ export function createClient(
     const adapter = adapters[target.platform]
     let result: SendResult
     if (adapter) {
-      await hooks.onRequest?.({ target, message })
+      await observe(() => hooks.onRequest?.({ target, message }))
       result = await sendWith(adapter, target, message, signal)
     } else {
       result = { status: "rejected", reason: "not_configured", target }
     }
-    await hooks.onResult?.(result)
+    await observe(() => hooks.onResult?.(result))
     return result
   }
 
@@ -74,58 +86,28 @@ export function createClient(
     async send(targets, message, options = {}) {
       assertOpen()
       const results = new Array<SendResult>(targets.length)
-      const queue = targets.entries()
-      let failed = false
-      const worker = async () => {
-        for (const [index, target] of queue) {
-          if (failed) return
-          try {
-            results[index] = await sendOne(target, message, options.signal)
-          } catch (error) {
-            failed = true
-            throw error
-          }
-        }
+      const send = (target: PushTarget) =>
+        sendOne(target, message, options.signal)
+      for await (const [index, result] of run(
+        targets,
+        DEFAULT_CONCURRENCY,
+        send,
+      )) {
+        results[index] = result
       }
-      const workers = Math.min(DEFAULT_CONCURRENCY, targets.length)
-      await Promise.all(Array.from({ length: workers }, worker))
       return results
     },
 
     async *sendStream(targets, message, options = {}) {
       assertOpen()
-      const limit = Math.max(1, options.concurrency ?? DEFAULT_CONCURRENCY)
-      const source = (async function* () {
-        yield* targets
-      })()
-      const inFlight = new Map<number, Promise<Settled>>()
-      const settle = async (id: number, target: PushTarget) => {
-        const result = await sendOne(target, message, options.signal)
-        return [id, result] as const
+      const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY
+      if (!Number.isInteger(concurrency) || concurrency < 1) {
+        throw new RangeError("concurrency must be an integer of at least 1")
       }
-      let nextId = 0
-      let exhausted = false
-
-      try {
-        while (true) {
-          while (!exhausted && inFlight.size < limit) {
-            const next = await source.next()
-            if (next.done) {
-              exhausted = true
-              break
-            }
-            const id = nextId++
-            const pending = settle(id, next.value)
-            pending.catch(() => {})
-            inFlight.set(id, pending)
-          }
-          if (inFlight.size === 0) return
-          const [id, result] = await Promise.race(inFlight.values())
-          inFlight.delete(id)
-          yield result
-        }
-      } finally {
-        await source.return(undefined)
+      const send = (target: PushTarget) =>
+        sendOne(target, message, options.signal)
+      for await (const [, result] of run(targets, concurrency, send)) {
+        yield result
       }
     },
 
@@ -134,6 +116,63 @@ export function createClient(
       closed = true
       await onClose()
     },
+  }
+}
+
+/** Yields `[index, result]` as sends complete, pulling a target only while a slot is free; the first throw stops new sends. */
+async function* run(
+  targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
+  concurrency: number,
+  send: (target: PushTarget) => Promise<SendResult>,
+): AsyncGenerator<[number, SendResult]> {
+  const source = (async function* () {
+    yield* targets
+  })()
+  const completed: Array<[number, SendResult]> = []
+  let failure: { error: unknown } | undefined
+  let wake = () => {}
+  let inFlight = 0
+  let pulled = 0
+  let exhausted = false
+
+  try {
+    while (true) {
+      while (!exhausted && !failure && inFlight < concurrency) {
+        const next = await source.next()
+        if (next.done) {
+          exhausted = true
+          break
+        }
+        const index = pulled++
+        inFlight++
+        send(next.value)
+          .then(
+            (result) => {
+              completed.push([index, result])
+            },
+            (error: unknown) => {
+              failure ??= { error }
+            },
+          )
+          .finally(() => {
+            inFlight--
+            wake()
+          })
+      }
+      if (failure) throw failure.error
+      const entry = completed.shift()
+      if (entry) {
+        yield entry
+      } else if (inFlight === 0) {
+        return
+      } else {
+        await new Promise<void>((resolve) => {
+          wake = resolve
+        })
+      }
+    }
+  } finally {
+    await source.return(undefined)
   }
 }
 
@@ -147,8 +186,15 @@ async function sendWith(
     return await adapter.send(target, message, { signal })
   } catch (error) {
     signal?.throwIfAborted()
-    const reason = classifyTransportError(error)
-    if (!reason) throw error
-    return { status: "retryable", reason, target }
+    if (!(error instanceof TransportError)) throw error
+    return { status: "retryable", reason: error.reason, target }
+  }
+}
+
+async function observe(hook: () => void | Promise<void>): Promise<void> {
+  try {
+    await hook()
+  } catch {
+    // Hooks only observe; a failing logger must not change what was delivered.
   }
 }

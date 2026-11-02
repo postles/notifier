@@ -27,6 +27,31 @@ describe("Http2Client", () => {
     expect(server.sessionCount()).toBe(2)
   })
 
+  it("re-sends requests the server refused with GOAWAY during a burst", async () => {
+    let lastStreamId: number | undefined
+    server = await startFakeHttp2Server((stream) => {
+      if (lastStreamId === undefined) {
+        lastStreamId = stream.id ?? 0
+        stream.session?.goaway(0, lastStreamId)
+      }
+      setTimeout(() => {
+        stream.respond({ ":status": 200 })
+        stream.end()
+      }, 5)
+    })
+    const { origin, ca } = server
+    const burst = new Http2Client({ connect: { ca } })
+    client = burst
+
+    const responses = await Promise.all(
+      Array.from({ length: 50 }, (_, i) => burst.request(`${origin}/${i}`)),
+    )
+
+    expect(responses.map((response) => response.status)).toEqual(
+      Array(50).fill(200),
+    )
+  })
+
   it("rejects with AbortError when the signal aborts", async () => {
     server = await startFakeHttp2Server(() => {})
     client = new Http2Client({ connect: { ca: server.ca } })

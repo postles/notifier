@@ -21,7 +21,7 @@ export interface FcmTarget {
   token: string
 }
 
-export interface PushSubscription {
+export interface WebPushSubscription {
   endpoint: string
   expirationTime?: number | null
   keys: {
@@ -32,7 +32,7 @@ export interface PushSubscription {
 
 export interface WebTarget {
   platform: "web"
-  subscription: PushSubscription
+  subscription: WebPushSubscription
 }
 
 export interface AdmTarget {
