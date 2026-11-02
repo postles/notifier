@@ -116,7 +116,7 @@ describe("createFcmAdapter", () => {
     })
   })
 
-  it("reports auth_error when Google refuses the account and throws FcmCredentialError for a malformed one", async () => {
+  it("reports auth_error when Google refuses the account and throws CredentialError for a malformed one", async () => {
     const { adapter } = await startFcm(() => ({
       status: 400,
       body: { error: "invalid_grant", error_description: "Invalid JWT" },
