@@ -1,8 +1,4 @@
-import {
-  buildPushClient,
-  type PushClient,
-  type PushHooks,
-} from "./core/client"
+import { buildPushClient, type PushClient, type PushHooks } from "./core/client"
 import type { Message } from "./core/message"
 import type { Transport } from "./core/registry"
 import type { PushResult } from "./core/result"

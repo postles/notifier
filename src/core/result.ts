@@ -3,9 +3,11 @@ import type { Platform, Target } from "./targets"
 
 export type CoreReason = "transport_error" | "timeout"
 
-export type Reason<P extends Platform = Platform> =
-  | CoreReason
-  | (P extends keyof PlatformReasons ? PlatformReasons[P] : never)
+type ReasonOf<P extends Platform> = P extends keyof PlatformReasons
+  ? PlatformReasons[P]
+  : never
+
+export type Reason<P extends Platform = Platform> = CoreReason | ReasonOf<P>
 
 export type PushStatus = PushResult["status"]
 
@@ -50,8 +52,3 @@ export type PushResult<T extends Target = Target> =
   | RetryableResult<T>
   | RejectedResult<T>
   | AuthErrorResult<T>
-
-export type FailedResult<T extends Target = Target> = Exclude<
-  PushResult<T>,
-  SentResult<T>
->

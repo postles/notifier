@@ -39,12 +39,13 @@ export interface Message {
 
 const unitSeconds = { s: 1, m: 60, h: 3600, d: 86_400, w: 604_800 }
 
+function durationSeconds(duration: Duration): number {
+  const unit = duration.slice(-1) as keyof typeof unitSeconds
+  return Number(duration.slice(0, -1)) * unitSeconds[unit]
+}
+
 export function ttlSeconds(ttl: number | Duration): number {
-  const seconds =
-    typeof ttl === "number"
-      ? ttl
-      : Number(ttl.slice(0, -1)) *
-        unitSeconds[ttl.slice(-1) as keyof typeof unitSeconds]
+  const seconds = typeof ttl === "number" ? ttl : durationSeconds(ttl)
   if (!Number.isFinite(seconds) || seconds < 0) {
     throw new RangeError(`Invalid ttl: ${ttl}`)
   }

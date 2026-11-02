@@ -127,12 +127,12 @@ export function buildPushClient(
           }
           const id = nextId++
           const { target, message } = item.value
-          inFlight.set(
-            id,
-            sendOne(target, message, signal).then(
-              (result): [number, PushResult] => [id, result],
-            ),
+          const sending = sendOne(target, message, signal).then(
+            (result): [number, PushResult] => [id, result],
           )
+          // Keeps a rejection during iterator.next() from crashing the process.
+          sending.catch(() => {})
+          inFlight.set(id, sending)
         }
         if (inFlight.size === 0) return
         const [id, result] = await Promise.race(inFlight.values())
