@@ -105,6 +105,8 @@ interface Connection {
   pinging: boolean
   timer?: NodeJS.Timeout
   due: number
+  done: Promise<void>
+  markDone: () => void
   error?: Error
 }
 
@@ -198,12 +200,11 @@ export class Http2Client {
       this.rejectWaiters(origin, closedError())
       connections.push(...origin.connections)
     }
-    const closed = connections.map(({ session }) => whenClosed(session))
-    for (const { session } of connections) session.close()
+    for (const connection of connections) this.retire(connection)
     const timer = setTimeout(() => {
       for (const { session } of connections) session.destroy()
     }, options.timeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS)
-    await Promise.all(closed)
+    await Promise.all(connections.map((connection) => connection.done))
     clearTimeout(timer)
   }
 
@@ -339,6 +340,8 @@ export class Http2Client {
   private connect(origin: Origin): Connection {
     const session = http2.connect(origin.name, this.connectOptions)
     const now = performance.now()
+    let markDone = () => {}
+    const done = new Promise<void>((resolve) => (markDone = resolve))
     const connection: Connection = {
       origin,
       session,
@@ -351,6 +354,8 @@ export class Http2Client {
       lastSeen: now,
       pinging: false,
       due: Infinity,
+      done,
+      markDone,
     }
     origin.connections.add(connection)
 
@@ -381,8 +386,9 @@ export class Http2Client {
 
   private closed(connection: Connection): void {
     const { origin } = connection
-    origin.connections.delete(connection)
+    if (!origin.connections.delete(connection)) return
     clearTimeout(connection.timer)
+    connection.markDone()
     this.emit({ type: "close", origin: origin.name })
     if (!connection.ready && origin.connections.size === 0) {
       const message = "HTTP/2 session closed"
@@ -411,7 +417,7 @@ export class Http2Client {
     if (connection.active > 0) {
       this.pump(connection.origin)
     } else if (connection.retired) {
-      connection.session.close()
+      this.finish(connection)
     } else {
       this.schedule(connection)
       this.pump(connection.origin)
@@ -422,7 +428,12 @@ export class Http2Client {
     if (connection.retired) return
     connection.retired = true
     if (type) this.emit({ type, origin: connection.origin.name })
-    if (connection.active === 0) connection.session.close()
+    if (connection.active === 0) this.finish(connection)
+  }
+
+  private finish(connection: Connection): void {
+    connection.session.close()
+    this.closed(connection)
   }
 
   private schedule(connection: Connection): void {
@@ -460,6 +471,7 @@ export class Http2Client {
     const timer = setTimeout(() => {
       this.emit({ type: "ping_timeout", origin: origin.name })
       session.destroy()
+      this.closed(connection)
     }, this.pingTimeoutMs)
     timer.unref()
     session.ping((error) => {
@@ -513,10 +525,6 @@ function nextWaiter(origin: Origin): Waiter {
   while (waiter?.settled) waiter = origin.waiters.shift()
   if (!waiter) throw new Error("HTTP/2 waiter count is out of sync")
   return waiter
-}
-
-function whenClosed(session: http2.ClientHttp2Session): Promise<void> {
-  return new Promise((resolve) => session.once("close", () => resolve()))
 }
 
 function open(

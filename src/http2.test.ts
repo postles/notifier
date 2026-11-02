@@ -254,11 +254,13 @@ describe("Http2Client", () => {
     )
     expect(server.sessionCount()).toBe(4)
     expect(maxOpen).toBe(10)
-    expect(pool.stats()[origin]).toEqual({
-      sessions: 4,
-      streams: 0,
-      waiting: 0,
-    })
+    await vi.waitFor(() =>
+      expect(pool.stats()[origin]).toEqual({
+        sessions: 4,
+        streams: 0,
+        waiting: 0,
+      }),
+    )
   })
 
   it("closes a session left idle past idleTimeoutMs", async () => {
