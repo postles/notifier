@@ -78,7 +78,10 @@ export function createFcmAdapter(
       throw new TransportError(
         undefined,
         `OAuth token endpoint answered ${response.status}`,
-        { retryAfterSeconds: retryAfterSeconds(response, now()) },
+        {
+          written: true,
+          retryAfterSeconds: retryAfterSeconds(response, now()),
+        },
       )
     }
     throw new CredentialError("fcm", "privateKey", "Google refused the account")

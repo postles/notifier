@@ -32,15 +32,18 @@ export class PayloadTooLargeError extends Error {
 export class TransportError extends Error {
   override readonly name = "TransportError"
   readonly reason?: TransportReason
+  /** Whether the request was handed to the socket, so the service may have acted on it. */
+  readonly written: boolean
   readonly retryAfterSeconds?: number
 
   constructor(
     reason: TransportReason | undefined,
     message: string,
-    options?: ErrorOptions & { retryAfterSeconds?: number },
+    options: ErrorOptions & { written: boolean; retryAfterSeconds?: number },
   ) {
     super(message, options)
     this.reason = reason
-    this.retryAfterSeconds = options?.retryAfterSeconds
+    this.written = options.written
+    this.retryAfterSeconds = options.retryAfterSeconds
   }
 }
