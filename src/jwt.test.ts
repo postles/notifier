@@ -1,22 +1,19 @@
-import { generateKeyPairSync, verify } from "node:crypto"
+import { verify } from "node:crypto"
 import { describe, expect, it } from "vitest"
 
-import { JwtCache, signJwt } from "./jwt"
+import { signJwt } from "./jwt"
+import { testKeys } from "./test/fixtures"
+import { TokenCache } from "./tokens"
 
 const decode = (part = "") =>
   JSON.parse(Buffer.from(part, "base64url").toString("utf8"))
 
 describe("signJwt", () => {
   it("signs ES256 and RS256 tokens that crypto.verify accepts", () => {
-    const pairs = {
-      ES256: generateKeyPairSync("ec", { namedCurve: "P-256" }),
-      RS256: generateKeyPairSync("rsa", { modulusLength: 2048 }),
-    }
+    const pairs = { ES256: testKeys.ec, RS256: testKeys.rsa }
 
     for (const algorithm of ["ES256", "RS256"] as const) {
-      const { privateKey, publicKey } = pairs[algorithm]
-      const pem = String(privateKey.export({ type: "pkcs8", format: "pem" }))
-      const key = pem.replace(/\n/g, "\\n")
+      const { escapedPem: key, publicKey } = pairs[algorithm]
 
       const token = signJwt({ algorithm, key, keyId: "k1", claims: {} })
       const [header = "", payload = "", signature = ""] = token.split(".")
@@ -34,24 +31,27 @@ describe("signJwt", () => {
   })
 })
 
-describe("JwtCache", () => {
-  it("reuses the token until the refresh window, then signs a new one", () => {
+describe("TokenCache", () => {
+  it("reuses the token until the refresh window, then signs a new one", async () => {
     let now = 1_700_000_000_000
-    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-    const cache = new JwtCache({
-      algorithm: "ES256",
-      key: privateKey,
-      claims: (iat) => ({ iss: "team", iat }),
-      lifetimeSeconds: 3600,
-      refreshBeforeSeconds: 600,
-      now: () => now,
-    })
+    const sign = (nowMs: number) => {
+      const iat = Math.floor(nowMs / 1000)
+      return {
+        token: signJwt({
+          algorithm: "ES256",
+          key: testKeys.ec.privateKey,
+          claims: { iss: "team", iat },
+        }),
+        refreshAtMs: (iat + 3600 - 600) * 1000,
+      }
+    }
+    const cache = new TokenCache(sign, () => now)
 
-    const first = cache.get()
+    const first = await cache.get()
     now += 2_999_000
-    const reused = cache.get()
+    const reused = await cache.get()
     now += 1_000
-    const refreshed = cache.get()
+    const refreshed = await cache.get()
 
     expect(reused).toBe(first)
     expect(refreshed).not.toBe(first)

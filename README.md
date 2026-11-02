@@ -26,7 +26,7 @@ const results = await push.send(
     data: { url: "/orders/42" },
     badge: 1,
     threadId: "orders",
-    ttl: 3600,
+    ttlSeconds: 3600,
     apns: { interruptionLevel: "time-sensitive", mutableContent: true },
     fcm: { channelId: "orders" },
   },
@@ -34,7 +34,8 @@ const results = await push.send(
 
 for (const result of results) {
   if (result.status === "invalid_token") removeDevice(result.target)
-  if (result.status === "retryable") requeue(result.target, result.retryAfter)
+  if (result.status === "retryable")
+    requeue(result.target, result.retryAfterSeconds)
 }
 
 await push.close()
@@ -43,18 +44,18 @@ await push.close()
 ## API
 
 - **Targets** are explicit, never guessed from the token: `apns(token, { pushType, topic })`, `fcm(token)`, `web(subscription)`, `adm(token)`.
-- **`send(targets, message, { signal })`** resolves with one result per target, in input order. Aborting the signal rejects the call, and so does an unexpected error from a send; either way no further targets are sent.
+- **`send(targets, message, { concurrency, signal })`** resolves with one result per target, in input order. Aborting the signal rejects the call, and so does an unexpected error from a send; either way no further targets are sent.
 - **`sendStream(targets, message, { concurrency, signal })`** takes any iterable or async iterable of targets and yields results as they complete. It only pulls the next target while fewer than `concurrency` (default 100) sends are in flight. `concurrency` must be a whole number of at least 1.
 - **`close()`** releases connections. Clients created with identical credentials share connections, so a provider per project does not open one connection each.
 - **Hooks**: `onRequest({ target, message })` runs before each send, `onResult(result)` after it. Hooks only observe: an error thrown by a hook is ignored and cannot change what is delivered or what `send` returns.
 
-The message has shared fields (`title`, `body`, `data`, `badge`, `sound`, `threadId`, `category`, `collapseKey`, `ttl`, `priority`) and one override block per platform (`apns`, `fcm`, `web`, `adm`), each with a `raw` escape hatch for fields the library does not model. FCM only accepts string values in `data`, so the FCM adapter sends any value that is not a string as `JSON.stringify(value)`.
+The message has shared fields (`title`, `body`, `data`, `badge`, `sound`, `threadId`, `category`, `collapseKey`, `ttlSeconds`, `priority`) and one override block per platform (`apns`, `fcm`, `web`, `adm`), each with a `raw` escape hatch for fields the library does not model. FCM only accepts string values in `data`, so the FCM adapter sends any value that is not a string as `JSON.stringify(value)`.
 
 Each result has a `status`:
 
 - `sent`: accepted by the push service; `id` holds its message id when it returns one.
 - `invalid_token`: the device or subscription is gone; stop sending to it.
-- `retryable`: a transient failure (a refused stream, a reset or failed connection, a timeout, or a service-side retry reason); `retryAfter` is set when the service gave one.
+- `retryable`: a transient failure (a refused stream, a reset or failed connection, a timeout, or a service-side retry reason); `retryAfterSeconds` is set when the service gave one, either as seconds or as an HTTP date.
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
 
@@ -62,10 +63,10 @@ Each result has a `status`:
 
 ## APNs
 
-- **Credentials**: `teamId`, `keyId` and the `.p8` contents as `key`, with real or escaped (`\n`) line breaks. A malformed value throws `ApnsCredentialError` when the client is created, and its `field` names the one to fix. `production: true` sends to `api.push.apple.com`, otherwise the sandbox.
+- **Credentials**: `teamId`, `keyId` and the `.p8` contents as `key`, with real or escaped (`\n`) line breaks. A malformed value throws `CredentialError` when the client is created, and its `field` names the one to fix. `production: true` sends to `api.push.apple.com`, otherwise the sandbox.
 - **Connections**: one HTTP/2 connection per team and environment, shared by every client. The provider token is signed once and refreshed after 50 minutes, or once straight away if APNs answers `ExpiredProviderToken`.
 - **Push types**: `apns(token, { pushType })` takes `alert`, `background`, `voip`, `liveactivity`, `location`, `complication`, `fileprovider`, `mdm` or `pushtotalk`. Without one, a message with `apns.liveActivity` is sent as `liveactivity`, a message with nothing to show as `background`, and anything else as `alert`. The topic suffix Apple requires for each type is added to `topic` for you.
-- **Headers**: `priority: "normal"` and background pushes use `apns-priority: 5`, everything else `10`. `ttl` sets `apns-expiration` (`0` means deliver now or never), and `collapseKey` sets `apns-collapse-id`, at most 64 bytes.
+- **Headers**: `priority: "normal"` and background pushes use `apns-priority: 5`, everything else `10`. `ttlSeconds` sets `apns-expiration` (`0` means deliver now or never), and `collapseKey` sets `apns-collapse-id`, at most 64 bytes.
 - **Live Activities**: set `apns.liveActivity` to `{ event: "start", attributesType, attributes, contentState }`, `{ event: "update", contentState }` or `{ event: "end" }`, with optional `timestamp`, `staleDate` and `dismissalDate` in Unix seconds.
 - **Payload size**: a payload over 4096 bytes (5120 for VoIP) throws `PayloadTooLargeError` with its `size` and `limit` before anything is sent.
 
@@ -73,7 +74,7 @@ To send one real push to a sandbox device, set `APNS_TEAM_ID`, `APNS_KEY_ID`, `A
 
 ## FCM
 
-- **Credentials**: `projectId`, `clientEmail` and `privateKey` from the Firebase service account JSON (`project_id`, `client_email`, `private_key`), with real or escaped (`\n`) line breaks. A malformed key throws `FcmCredentialError` when the client is created; an account Google refuses gives `auth_error` results.
+- **Credentials**: `projectId`, `clientEmail` and `privateKey` from the Firebase service account JSON (`project_id`, `client_email`, `private_key`), with real or escaped (`\n`) line breaks. A malformed key throws `CredentialError` when the client is created; an account Google refuses gives `auth_error` results.
 - **Connections**: one HTTP/2 connection, with as many sends in flight as FCM allows. The OAuth access token is cached until 5 minutes before it expires, and concurrent sends share one refresh.
 - **Delivery**: `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification. `fcm.webpush` and `fcm.apns` are sent as is.
 

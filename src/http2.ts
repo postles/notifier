@@ -23,9 +23,7 @@ const RESET = new Set([
 ])
 
 export interface Http2ClientOptions {
-  /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
   connect?: http2.SecureClientSessionOptions
-  /** Limit for the whole request, including the wait for a new connection's settings. */
   timeoutMs?: number
 }
 
@@ -45,8 +43,7 @@ export interface Http2Response {
 
 interface Connection {
   session: http2.ClientHttp2Session
-  /** Settles on the server's first SETTINGS, so node:http2 queues streams at its limit. */
-  ready: Promise<void>
+  settingsReceived: Promise<void>
 }
 
 const lastStreamIds = new WeakMap<http2.ClientHttp2Session, number>()
@@ -61,7 +58,6 @@ export class Http2Client {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   }
 
-  /** Sends one request, re-sending it once if the server refused it unprocessed. */
   async request(
     url: string | URL,
     request: Http2Request = {},
@@ -77,8 +73,8 @@ export class Http2Client {
       ":path": pathname + search,
     }
     const attempt = async () => {
-      const { session, ready } = this.connection(origin)
-      await abortable(ready, signal)
+      const { session, settingsReceived } = this.connection(origin)
+      await abortable(settingsReceived, signal)
       if (!isOpen(session)) {
         throw new TransportError("refused_stream", "HTTP/2 session closed")
       }
@@ -113,14 +109,14 @@ export class Http2Client {
     if (current && isOpen(current.session)) return current
 
     const session = http2.connect(origin, this.connectOptions)
-    const ready = new Promise<void>((resolve, reject) => {
+    const settingsReceived = new Promise<void>((resolve, reject) => {
       session.once("remoteSettings", () => resolve())
       session.once("error", (error) => reject(toTransportError(error)))
       session.once("close", () =>
         reject(new TransportError("reset", "HTTP/2 session closed")),
       )
     })
-    ready.catch(() => {})
+    settingsReceived.catch(() => {})
 
     const drop = () => {
       if (this.connections.get(origin)?.session === session) {
@@ -133,7 +129,7 @@ export class Http2Client {
     })
     session.on("error", drop)
     session.on("close", drop)
-    const connection = { session, ready }
+    const connection = { session, settingsReceived }
     this.connections.set(origin, connection)
     return connection
   }

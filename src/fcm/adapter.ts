@@ -1,45 +1,89 @@
-import { type SecureClientSessionOptions } from "node:http2"
-
-import { type Adapter } from "../adapter"
+import { type Adapter, type AdapterOptions } from "../adapter"
+import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
-import { type FcmConfig, type FcmTarget } from "../types"
+import { readPrivateKey, signJwt } from "../jwt"
 import {
-  AccessTokens,
-  FcmCredentialError,
-  signingKey,
-  TOKEN_URL,
-  TokenEndpointUnavailable,
-} from "./auth"
-import { buildFcmMessage } from "./message"
-import { failureResult, fcmReason, parseJson } from "./response"
+  parseJson,
+  retryAfterSeconds,
+  statusFromHttp,
+  toSendResult,
+} from "../response"
+import { type IssuedToken, TokenCache } from "../tokens"
+import { buildPayload } from "./payload"
+import { fcmError } from "./statuses"
+import { type FcmConfig, type FcmTarget } from "./types"
 
 export const FCM_ORIGIN = "https://fcm.googleapis.com"
+export const TOKEN_URL = "https://oauth2.googleapis.com/token"
 
-export interface FcmAdapterOptions {
-  /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
-  connect?: SecureClientSessionOptions
-  fcmOrigin?: string
+const SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+const GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+const ASSERTION_LIFETIME_SECONDS = 3600
+const DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS = 3600
+const REFRESH_BEFORE_SECONDS = 300
+
+export interface FcmAdapterOptions extends AdapterOptions {
   tokenUrl?: string
-  now?: () => number
 }
 
-/** Throws `FcmCredentialError` when `privateKey` is not an RSA PEM key. */
 export function createFcmAdapter(
   config: FcmConfig,
   options: FcmAdapterOptions = {},
 ): Adapter<FcmTarget> {
-  const key = signingKey(config.privateKey)
+  const key = readPrivateKey(config.privateKey, {
+    platform: "fcm",
+    field: "privateKey",
+    type: "rsa",
+  })
   const now = options.now ?? Date.now
-  const http = new Http2Client({ connect: options.connect })
-  const tokens = new AccessTokens(
-    config.clientEmail,
-    key,
-    http,
-    options.tokenUrl ?? TOKEN_URL,
-    now,
-  )
+  const http = new Http2Client(options)
+  const tokenUrl = options.tokenUrl ?? TOKEN_URL
   const project = encodeURIComponent(config.projectId)
-  const sendUrl = `${options.fcmOrigin ?? FCM_ORIGIN}/v1/projects/${project}/messages:send`
+  const url = `${options.origin ?? FCM_ORIGIN}/v1/projects/${project}/messages:send`
+
+  const fetchToken = async (nowMs: number): Promise<IssuedToken> => {
+    const issuedAt = Math.floor(nowMs / 1000)
+    const assertion = signJwt({
+      algorithm: "RS256",
+      key,
+      claims: {
+        iss: config.clientEmail,
+        scope: SCOPE,
+        aud: tokenUrl,
+        iat: issuedAt,
+        exp: issuedAt + ASSERTION_LIFETIME_SECONDS,
+      },
+    })
+    const response = await http.request(tokenUrl, {
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: GRANT_TYPE,
+        assertion,
+      }).toString(),
+    })
+    const body = parseJson(response.body)
+    if (response.status === 200 && typeof body?.access_token === "string") {
+      const lifetime =
+        typeof body.expires_in === "number"
+          ? body.expires_in
+          : DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
+      const refreshBefore = Math.min(REFRESH_BEFORE_SECONDS, lifetime / 2)
+      const expiresAt = issuedAt + lifetime
+      return {
+        token: body.access_token,
+        refreshAtMs: (expiresAt - refreshBefore) * 1000,
+      }
+    }
+    if (statusFromHttp(response.status) === "retryable") {
+      throw new TransportError(
+        undefined,
+        `OAuth token endpoint answered ${response.status}`,
+        { retryAfterSeconds: retryAfterSeconds(response, now()) },
+      )
+    }
+    throw new CredentialError("fcm", "privateKey", "Google refused the account")
+  }
+  const tokens = new TokenCache(fetchToken, now)
 
   return {
     async send(target, message, { signal }) {
@@ -47,44 +91,30 @@ export function createFcmAdapter(
       try {
         accessToken = await tokens.get()
       } catch (error) {
-        if (error instanceof FcmCredentialError) {
+        if (error instanceof CredentialError) {
           return { status: "auth_error", target }
-        }
-        if (error instanceof TokenEndpointUnavailable) {
-          return { status: "retryable", retryAfter: error.retryAfter, target }
         }
         throw error
       }
 
-      const response = await http.request(sendUrl, {
+      const response = await http.request(url, {
         headers: {
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json; charset=utf-8",
         },
-        body: JSON.stringify({
-          message: buildFcmMessage(target.token, message),
-        }),
+        body: JSON.stringify({ message: buildPayload(target.token, message) }),
         signal,
       })
-
-      if (response.status === 200) {
-        const name = parseJson(response.body)?.name
-        return {
-          status: "sent",
-          id: typeof name === "string" ? name : undefined,
-          target,
-        }
-      }
-      if (response.status === 401 && !fcmReason(response.body).reason) {
-        tokens.invalidate(accessToken)
-      }
-      return failureResult(
-        response.status,
-        response.headers,
-        response.body,
+      const body = parseJson(response.body)
+      const { reason, statusByReason } = fcmError(body)
+      if (response.status === 401 && !reason) tokens.invalidate(accessToken)
+      return toSendResult(response, {
         target,
-        now(),
-      )
+        nowMs: now(),
+        id: typeof body?.name === "string" ? body.name : undefined,
+        reason,
+        statusByReason,
+      })
     },
 
     close: () => http.close(),

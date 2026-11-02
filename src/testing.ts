@@ -10,7 +10,6 @@ import {
 
 export type ScriptedResult = Omit<SendResult, "target">
 
-/** A device token, a Web Push endpoint, or a predicate over the target. */
 export type TargetMatcher = string | ((target: PushTarget) => boolean)
 
 export interface RecordedSend {
@@ -20,7 +19,6 @@ export interface RecordedSend {
 
 export interface TestPushClient extends PushClient {
   readonly sends: RecordedSend[]
-  /** Scripts the result for matching targets; the latest matching script wins, unmatched targets are `sent`. */
   respond(match: TargetMatcher, result: ScriptedResult): void
   reset(): void
 }

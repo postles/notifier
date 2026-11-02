@@ -4,9 +4,18 @@ import { type Adapter } from "./adapter"
 import { normalizePem } from "./jwt"
 import { type Platform } from "./types"
 
+interface Closable {
+  close(): Promise<void>
+}
+
 interface PoolEntry {
-  adapter: Adapter
+  value: Closable
   refs: number
+}
+
+export interface Lease<T extends Closable> {
+  value: T
+  release(): Promise<void>
 }
 
 export interface AdapterLease {
@@ -16,20 +25,13 @@ export interface AdapterLease {
 
 const pool = new Map<string, PoolEntry>()
 
-function credentialKey(platform: Platform, config: unknown): string {
-  const hash = createHash("sha256").update(stableStringify(config))
-  return `${platform}:${hash.digest("hex")}`
-}
-
-export function leaseAdapter(
-  platform: Platform,
-  config: unknown,
-  create: () => Adapter,
-): AdapterLease {
-  const key = credentialKey(platform, config)
+export function share<T extends Closable>(
+  key: string,
+  create: () => T,
+): Lease<T> {
   let entry = pool.get(key)
   if (!entry) {
-    entry = { adapter: create(), refs: 0 }
+    entry = { value: create(), refs: 0 }
     pool.set(key, entry)
   }
   entry.refs++
@@ -37,16 +39,30 @@ export function leaseAdapter(
   const leased = entry
   let released = false
   return {
-    adapter: leased.adapter,
+    value: leased.value as T,
     async release() {
       if (released) return
       released = true
       leased.refs--
       if (leased.refs > 0) return
       pool.delete(key)
-      await leased.adapter.close()
+      await leased.value.close()
     },
   }
+}
+
+export function leaseAdapter(
+  platform: Platform,
+  config: unknown,
+  create: () => Adapter,
+): AdapterLease {
+  const { value, release } = share(credentialKey(platform, config), create)
+  return { adapter: value, release }
+}
+
+function credentialKey(platform: Platform, config: unknown): string {
+  const hash = createHash("sha256").update(stableStringify(config))
+  return `${platform}:${hash.digest("hex")}`
 }
 
 function stableStringify(value: unknown): string {

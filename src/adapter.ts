@@ -1,3 +1,5 @@
+import { type SecureClientSessionOptions } from "node:http2"
+
 import {
   type Platform,
   type PlatformConfigs,
@@ -6,11 +8,16 @@ import {
   type SendResult,
 } from "./types"
 
+export interface AdapterOptions {
+  origin?: string
+  connect?: SecureClientSessionOptions
+  now?: () => number
+}
+
 export interface AdapterSendOptions {
   signal?: AbortSignal
 }
 
-/** Sends to one platform; per-target failures resolve as results, and unreachable services throw `TransportError`. */
 export interface Adapter<T extends PushTarget = PushTarget> {
   send(
     target: T,
