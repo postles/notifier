@@ -278,6 +278,28 @@ describe("Http2Client", () => {
     expect(client.stats()).toEqual({})
   })
 
+  it("closes every session a cold burst opened once they go idle", async () => {
+    server = await startFakeHttp2Server(respondOk)
+    const { origin, ca } = server
+    const events: Http2Event[] = []
+    const pool = new Http2Client({
+      connect: { ca },
+      idleTimeoutMs: 100,
+      onEvent: (event) => events.push(event),
+    })
+    client = pool
+    const count = (type: string) =>
+      events.filter((event) => event.type === type).length
+
+    await Promise.all(
+      Array.from({ length: 10 }, (_, i) => pool.request(`${origin}/${i}`)),
+    )
+    await vi.waitFor(() => expect(pool.stats()).toEqual({}))
+
+    expect(count("connect")).toBe(4)
+    expect(count("idle_close")).toBe(4)
+  })
+
   it("keeps the heap flat across 100,000 requests sharing one AbortSignal", async () => {
     v8.setFlagsFromString("--expose-gc")
     const gc = runInNewContext("gc") as () => void

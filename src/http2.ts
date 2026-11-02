@@ -42,12 +42,7 @@ export interface Http2Event {
 }
 
 export type Http2EventType =
-  | "connect"
-  | "goaway"
-  | "ping_timeout"
-  | "idle_close"
-  | "rotate"
-  | "close"
+  "connect" | "goaway" | "ping_timeout" | "idle_close" | "rotate" | "close"
 
 export interface Http2Request {
   method?: string
@@ -128,7 +123,12 @@ export class Http2Client {
       return this.exchange(connection, headers, request.body, signal)
     }
     const pending = attempt().catch((error: unknown) => {
-      if (isRefused(error)) return attempt()
+      if (
+        error instanceof TransportError &&
+        error.reason === "refused_stream"
+      ) {
+        return attempt()
+      }
       throw error
     })
     this.pending.add(pending)
@@ -168,7 +168,11 @@ export class Http2Client {
   private acquire(name: string, signal: AbortSignal): Promise<Connection> {
     if (signal.aborted) return Promise.reject(signal.reason)
     if (this.closing) return Promise.reject(closedError())
-    const origin = this.origins.get(name) ?? newOrigin(name)
+    const origin = this.origins.get(name) ?? {
+      name,
+      connections: [],
+      waiting: [],
+    }
     this.origins.set(name, origin)
     const waiter = Promise.withResolvers<Connection>()
     origin.waiting.push(waiter)
@@ -231,6 +235,7 @@ export class Http2Client {
       if (!connection.connected) this.emit(connection, "connect")
       connection.connected = true
       this.drain(origin)
+      if (connection.inFlight === 0) this.idle(connection)
     })
     session.on("goaway", (code: number, lastStreamId: number) => {
       connection.lastStreamId = lastStreamId
@@ -293,13 +298,18 @@ export class Http2Client {
     if (connection.inFlight === 0 && !isUsable(connection)) {
       this.forget(connection)
     } else if (connection.inFlight === 0 && finished > 0) {
-      connection.idle = setTimeout(() => {
-        this.emit(connection, "idle_close")
-        connection.session.close()
-        this.forget(connection)
-      }, this.options.idleTimeoutMs).unref()
+      this.idle(connection)
     }
     this.drain(connection.origin)
+  }
+
+  private idle(connection: Connection): void {
+    clearTimeout(connection.idle)
+    connection.idle = setTimeout(() => {
+      this.emit(connection, "idle_close")
+      connection.session.close()
+      this.forget(connection)
+    }, this.options.idleTimeoutMs).unref()
   }
 
   private ping(connection: Connection): void {
@@ -354,10 +364,6 @@ export class Http2Client {
   }
 }
 
-function newOrigin(name: string): Origin {
-  return { name, connections: [], waiting: [] }
-}
-
 function isUsable({ session }: Connection): boolean {
   return !session.closed && !session.destroyed
 }
@@ -380,8 +386,4 @@ function transportError(
 
 function closedError(): TransportError {
   return transportError("refused_stream", "HTTP/2 client is closed")
-}
-
-function isRefused(error: unknown): boolean {
-  return error instanceof TransportError && error.reason === "refused_stream"
 }
