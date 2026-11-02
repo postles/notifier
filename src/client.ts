@@ -75,9 +75,16 @@ export function createClient(
       assertOpen()
       const results = new Array<SendResult>(targets.length)
       const queue = targets.entries()
+      let failed = false
       const worker = async () => {
         for (const [index, target] of queue) {
-          results[index] = await sendOne(target, message, options.signal)
+          if (failed) return
+          try {
+            results[index] = await sendOne(target, message, options.signal)
+          } catch (error) {
+            failed = true
+            throw error
+          }
         }
       }
       const workers = Math.min(DEFAULT_CONCURRENCY, targets.length)

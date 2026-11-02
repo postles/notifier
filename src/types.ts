@@ -101,11 +101,7 @@ export interface PushMessage {
 }
 
 export type SendStatus =
-  | "sent"
-  | "invalid_token"
-  | "retryable"
-  | "rejected"
-  | "auth_error"
+  "sent" | "invalid_token" | "retryable" | "rejected" | "auth_error"
 
 export type ApnsReason =
   | "BadCollapseId"
@@ -176,11 +172,7 @@ export type AdmReason =
   | "InternalServerError"
 
 export type TransportReason =
-  | "refused_stream"
-  | "goaway"
-  | "reset"
-  | "timeout"
-  | "connection_failed"
+  "refused_stream" | "goaway" | "reset" | "timeout" | "connection_failed"
 
 export type ClientReason = "not_configured"
 
