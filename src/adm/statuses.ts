@@ -16,7 +16,11 @@ export const ADM_STATUS = {
   MaxRateExceeded: "retryable",
 } as const satisfies Record<string, SendStatus>
 
-export const ADM_STATUS_BY_HTTP: StatusByHttp = { 500: "retryable" }
+export const ADM_STATUS_BY_HTTP: StatusByHttp = {
+  500: "retryable",
+  502: "retryable",
+  504: "retryable",
+}
 
 export function admReason(body: string): AdmReason | undefined {
   const reason = parseJson(body)?.reason

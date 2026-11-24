@@ -150,6 +150,7 @@ describe("createAdmAdapter", () => {
       },
       serverError: { status: 500, headers: { "retry-after": "30" } },
       unavailable: { status: 503, headers: { "retry-after": "5" } },
+      badGateway: { status: 502, headers: { "retry-after": "7" } },
       expired: { status: 401, body: { reason: "AccessTokenExpired" } },
     }
     let issued = 0
@@ -181,6 +182,7 @@ describe("createAdmAdapter", () => {
       },
       serverError: { status: "retryable", retryAfterSeconds: 30 },
       unavailable: { status: "retryable", retryAfterSeconds: 5 },
+      badGateway: { status: "retryable", retryAfterSeconds: 7 },
       expired: { status: "auth_error", reason: "AccessTokenExpired" },
     })
     expect(
