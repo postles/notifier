@@ -1,16 +1,16 @@
-import { type SecureClientSessionOptions } from "node:http2"
-
+import { type Http2Client, type Http2ClientOptions } from "./http2"
 import {
+  type CloseOptions,
+  type DeliveryResult,
+  type OriginStats,
   type Platform,
   type PlatformConfigs,
   type PushMessage,
   type PushTarget,
-  type SendResult,
 } from "./types"
 
-export interface AdapterOptions {
+export interface AdapterOptions extends Http2ClientOptions {
   origin?: string
-  connect?: SecureClientSessionOptions
   now?: () => number
 }
 
@@ -23,10 +23,28 @@ export interface Adapter<T extends PushTarget = PushTarget> {
     target: T,
     message: PushMessage,
     options: AdapterSendOptions,
-  ): Promise<SendResult>
-  close(): Promise<void>
+  ): Promise<DeliveryResult>
+  close(options?: CloseOptions): Promise<void>
+  readonly origin?: string
+  stats?(): Record<string, OriginStats>
 }
 
 export type AdapterFactory<P extends Platform> = (
   config: PlatformConfigs[P],
+  options?: AdapterOptions,
 ) => Adapter<Extract<PushTarget, { platform: P }>>
+
+export function connectionStats(
+  http: Http2Client,
+): Record<string, OriginStats> {
+  return Object.fromEntries(
+    Object.entries(http.stats()).map(([origin, counts]) => [
+      origin,
+      {
+        sessions: counts.sessions,
+        inFlight: counts.streams,
+        queued: counts.waiting,
+      },
+    ]),
+  )
+}

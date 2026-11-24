@@ -1,9 +1,9 @@
 import { type Http2Response } from "./http2"
 import { isPlainObject, type PlainObject } from "./objects"
 import {
+  type DeliveryResult,
   type PushTarget,
   type SendReason,
-  type SendResult,
   type SendStatus,
 } from "./types"
 
@@ -62,7 +62,7 @@ export function statusFromHttp(
 export function toSendResult<R extends SendReason>(
   response: Http2Response,
   options: ResultOptions<R>,
-): SendResult {
+): DeliveryResult {
   const { target, id, reason } = options
   if (response.status === 200)
     return { status: "sent", ...(id && { id }), target }

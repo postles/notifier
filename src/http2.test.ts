@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs"
 import http2 from "node:http2"
+import net, { type AddressInfo } from "node:net"
 import { performance } from "node:perf_hooks"
 import v8 from "node:v8"
+import tls from "node:tls"
 import { runInNewContext } from "node:vm"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -348,6 +350,64 @@ describe("Http2Client", () => {
       })
     }
     expect(elapsed).toBeLessThan(1_000)
+  })
+
+  it("fails a session stuck in its handshake with connection_failed after connectTimeoutMs", async () => {
+    const sockets: net.Socket[] = []
+    const silent = net.createServer((socket) => sockets.push(socket))
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve))
+    const { port } = silent.address() as AddressInfo
+    const pool = new Http2Client({ connectTimeoutMs: 100, timeoutMs: 5_000 })
+    client = pool
+
+    const started = performance.now()
+    const first = pool.request(`https://127.0.0.1:${port}/one`)
+    await expect(first).rejects.toMatchObject({
+      reason: "connection_failed",
+      written: false,
+    })
+    const elapsed = performance.now() - started
+    const second = pool.request(`https://127.0.0.1:${port}/two`)
+    await expect(second).rejects.toMatchObject({ reason: "connection_failed" })
+    for (const socket of sockets) socket.destroy()
+    await new Promise((resolve) => silent.close(resolve))
+
+    expect(elapsed).toBeLessThan(1_000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it("serves waiting requests on a live session when another session's handshake fails", async () => {
+    server = await startFakeHttp2Server(
+      (stream) => setTimeout(() => respondOk(stream, {}), 50),
+      { maxConcurrentStreams: 1 },
+    )
+    const closed = net.createServer()
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve))
+    const { port: closedPort } = closed.address() as AddressInfo
+    await new Promise((resolve) => closed.close(resolve))
+    const { origin, ca } = server
+    let sockets = 0
+    const pool = new Http2Client({
+      connect: {
+        createConnection: () =>
+          tls.connect({
+            host: "127.0.0.1",
+            port: ++sockets === 2 ? closedPort : Number(new URL(origin).port),
+            ca,
+            ALPNProtocols: ["h2"],
+          }),
+      },
+    })
+    client = pool
+    await pool.request(`${origin}/warm`)
+
+    const responses = await Promise.all([
+      pool.request(`${origin}/a`),
+      pool.request(`${origin}/b`),
+    ])
+
+    expect(sockets).toBeGreaterThanOrEqual(2)
+    expect(responses.map((response) => response.status)).toEqual([200, 200])
   })
 
   it("keeps the client within 390 lines", () => {

@@ -1,4 +1,8 @@
-import { type Adapter, type AdapterOptions } from "../adapter"
+import {
+  type Adapter,
+  type AdapterOptions,
+  connectionStats,
+} from "../adapter"
 import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
@@ -39,7 +43,8 @@ export function createFcmAdapter(
   const http = new Http2Client(options)
   const tokenUrl = options.tokenUrl ?? TOKEN_URL
   const project = encodeURIComponent(config.projectId)
-  const url = `${options.origin ?? FCM_ORIGIN}/v1/projects/${project}/messages:send`
+  const origin = options.origin ?? FCM_ORIGIN
+  const url = `${origin}/v1/projects/${project}/messages:send`
 
   const fetchToken = async (nowMs: number): Promise<IssuedToken> => {
     const issuedAt = Math.floor(nowMs / 1000)
@@ -79,7 +84,7 @@ export function createFcmAdapter(
         undefined,
         `OAuth token endpoint answered ${response.status}`,
         {
-          written: true,
+          written: false,
           retryAfterSeconds: retryAfterSeconds(response, now()),
         },
       )
@@ -120,6 +125,8 @@ export function createFcmAdapter(
       })
     },
 
-    close: () => http.close(),
+    close: (closeOptions) => http.close(closeOptions),
+    origin,
+    stats: () => connectionStats(http),
   }
 }
