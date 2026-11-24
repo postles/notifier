@@ -2,12 +2,7 @@ import { type Adapter, type AdapterOptions, connectionStats } from "../adapter"
 import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
-import {
-  parseJson,
-  retryAfterSeconds,
-  statusFromHttp,
-  toSendResult,
-} from "../response"
+import { parseJson, retryAfterSeconds, toSendResult } from "../response"
 import { type IssuedToken, TokenCache } from "../tokens"
 import { buildPayload } from "./payload"
 import { fcmError } from "./statuses"
@@ -75,7 +70,7 @@ export function createFcmAdapter(
         refreshAtMs: (expiresAt - refreshBefore) * 1000,
       }
     }
-    if (statusFromHttp(response.status) === "retryable") {
+    if (response.status === 429 || response.status >= 500) {
       throw new TransportError(
         undefined,
         `OAuth token endpoint answered ${response.status}`,
