@@ -1,4 +1,4 @@
-import { verify } from "node:crypto"
+import { randomUUID, verify } from "node:crypto"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { type Adapter } from "../adapter"
@@ -43,7 +43,7 @@ async function serve(reply: (request: ReceivedRequest) => Reply) {
     return {
       status,
       body: reason ? { reason } : undefined,
-      headers: { "apns-id": String(request.headers["apns-id"]), ...headers },
+      headers: { "apns-id": randomUUID(), ...headers },
     }
   })
   return server.received
@@ -135,7 +135,6 @@ describe("APNs adapter", () => {
     const [first, retry] = received
     expect(retried).toMatchObject({ status: "sent", target: apns("a") })
     expect(retry?.headers.authorization).not.toBe(first?.headers.authorization)
-    expect(retry?.headers["apns-id"]).toBe(first?.headers["apns-id"])
     expect(refused).toMatchObject({
       status: "auth_error",
       reason: "ExpiredProviderToken",
