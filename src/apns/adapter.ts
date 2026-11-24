@@ -100,7 +100,6 @@ export function createApnsAdapter(
     },
 
     close: (closeOptions) => connection.release(closeOptions),
-    origin,
     stats: () => connectionStats(http),
   }
 }

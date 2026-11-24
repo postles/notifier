@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { type Adapter } from "./adapter"
 import { createClient, createPushClient } from "./client"
-import { TransportError } from "./errors"
 import { createFcmAdapter, type FcmAdapterOptions } from "./fcm/adapter"
 import { observe } from "./hooks"
 import { apns, fcm, web } from "./targets"
@@ -86,7 +85,6 @@ describe("createPushClient", () => {
         status: "rejected",
         reason: "not_configured",
         target,
-        attempts: 0,
         durationMs: 0,
       },
     ])
@@ -115,9 +113,7 @@ describe("createPushClient", () => {
 
     const results = await client.send([apns("a")], { title: "Hi" })
 
-    expect(results).toMatchObject([
-      { status: "sent", target: apns("a"), attempts: 1 },
-    ])
+    expect(results).toMatchObject([{ status: "sent", target: apns("a") }])
   })
 
   it("stops sending further targets after a send throws", async () => {
@@ -248,31 +244,6 @@ describe("createPushClient", () => {
     await client.close()
 
     expect(result).toMatchObject({ status: "retryable", retryAfterSeconds: 7 })
-  })
-
-  it("retries retryable results with backoff until the deadline, and never uncertain ones by default", async () => {
-    const random = vi.spyOn(Math, "random").mockReturnValue(1)
-    const adapter: Adapter = {
-      async send(target) {
-        if (target.platform === "apns" && target.token === "written") {
-          throw new TransportError("timeout", "timed out", { written: true })
-        }
-        return { status: "retryable", target }
-      },
-      async close() {},
-    }
-    const client = createClient(
-      { apns: adapter },
-      { retry: { attempts: 5, baseDelayMs: 20, deadlineMs: 50 } },
-    )
-
-    const targets = [apns("busy"), apns("written")]
-    const [busy, written] = await client.send(targets, {})
-    random.mockRestore()
-
-    expect(busy).toMatchObject({ status: "retryable", attempts: 2 })
-    expect(busy?.durationMs).toBeGreaterThanOrEqual(19)
-    expect(written).toMatchObject({ status: "uncertain", attempts: 1 })
   })
 
   it("close({ timeoutMs }) resolves queued sends as retryable and in-flight ones as uncertain", async () => {

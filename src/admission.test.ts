@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { type Adapter } from "./adapter"
@@ -7,7 +6,7 @@ import { createClient } from "./client"
 import { createFcmAdapter } from "./fcm/adapter"
 import { leaseAdapter } from "./pool"
 import { fcm } from "./targets"
-import { type JsonReply, serveJson, testKeys } from "./test/fixtures"
+import { type JsonReply, testKeys } from "./test/fixtures"
 import { type FakeHttp2Server, startFakeHttp2Server } from "./test/http2-server"
 
 const config = {
@@ -42,33 +41,6 @@ const fcmAdapter = (
   })
 
 describe("admit", () => {
-  it("holds every send to an origin for the Retry-After of a 429", async () => {
-    const arrivals: number[] = []
-    const json = await serveJson(({ path }) => {
-      if (path === "/token") return token
-      arrivals.push(performance.now())
-      if (arrivals.length > 1) return { status: 200, body: { name: "m" } }
-      return { status: 429, headers: { "retry-after": "2" } }
-    })
-    server = json
-    const adapter = admit(fcmAdapter(json))
-    cleanups.push(() => adapter.close())
-
-    const first = await adapter.send(fcm("a"), {}, {})
-    const rest = await Promise.all(
-      ["b", "c", "d"].map((device) => adapter.send(fcm(device), {}, {})),
-    )
-
-    expect(first).toMatchObject({ status: "retryable", retryAfterSeconds: 2 })
-    expect(rest.map((result) => result.status)).toEqual([
-      "sent",
-      "sent",
-      "sent",
-    ])
-    const [paused = 0, ...resumed] = arrivals
-    expect(Math.min(...resumed) - paused).toBeGreaterThanOrEqual(2_000)
-  }, 10_000)
-
   it("answers retryable with queue_full once maxQueued sends are held", async () => {
     let finish = () => {}
     const held = new Promise<void>((resolve) => (finish = resolve))

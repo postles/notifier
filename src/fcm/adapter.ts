@@ -34,8 +34,7 @@ export function createFcmAdapter(
   const http = new Http2Client(options)
   const tokenUrl = options.tokenUrl ?? TOKEN_URL
   const project = encodeURIComponent(config.projectId)
-  const origin = options.origin ?? FCM_ORIGIN
-  const url = `${origin}/v1/projects/${project}/messages:send`
+  const url = `${options.origin ?? FCM_ORIGIN}/v1/projects/${project}/messages:send`
 
   const fetchToken = async (nowMs: number): Promise<IssuedToken> => {
     const issuedAt = Math.floor(nowMs / 1000)
@@ -120,7 +119,6 @@ export function createFcmAdapter(
     },
 
     close: (closeOptions) => http.close(closeOptions),
-    origin,
     stats: () => connectionStats(http),
   }
 }

@@ -77,8 +77,6 @@ export interface DeliveryResult {
 }
 
 export interface SendResult extends DeliveryResult {
-  /** Sends made for this target, retries included; 0 when none was made. */
-  attempts: number
   durationMs: number
 }
 
@@ -100,34 +98,20 @@ export interface PushHooks {
 
 export type ConnectionEvent = Http2Event
 
-export interface RetryOptions {
-  /** Most sends per target, the first one included. */
-  attempts: number
-  baseDelayMs?: number
-  maxDelayMs?: number
-  /** Time after which no further attempt starts, counted from the first. */
-  deadlineMs?: number
-  retryUncertain?: boolean
-}
-
 export interface AdmissionLimits {
   /** Most sends one shared adapter holds at once, waiting or in flight. */
   maxQueued?: number
-  rateLimit?: { perSecond: number }
 }
 
 export interface PushClientConfig
   extends Partial<PlatformConfigs>, AdmissionLimits {
   hooks?: PushHooks
-  retry?: RetryOptions
 }
 
 export interface OriginStats {
   sessions: number
   inFlight: number
   queued: number
-  /** Epoch milliseconds until which new sends wait after a Retry-After. */
-  pausedUntil?: number
 }
 
 export interface CloseOptions {

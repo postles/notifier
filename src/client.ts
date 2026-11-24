@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks"
-import { setTimeout as delay } from "node:timers/promises"
 
 import { type Adapter, type AdapterFactory } from "./adapter"
 import { admit } from "./admission"
@@ -19,16 +18,11 @@ import {
   type PushHooks,
   type PushMessage,
   type PushTarget,
-  type RetryOptions,
   type SendOptions,
   type SendResult,
 } from "./types"
 
 export const DEFAULT_CONCURRENCY = 100
-export const DEFAULT_RETRY_BASE_DELAY_MS = 200
-export const DEFAULT_RETRY_MAX_DELAY_MS = 30_000
-
-const NOT_SENT = { attempts: 0, durationMs: 0 }
 
 const factories: { [P in Platform]?: AdapterFactory<P> } = {
   apns: createApnsAdapter,
@@ -39,7 +33,6 @@ const PLATFORMS = Object.keys(factories) as Platform[]
 
 export interface ClientOptions {
   hooks?: PushHooks
-  retry?: RetryOptions
 }
 
 export function createPushClient(config: PushClientConfig): PushClient {
@@ -58,7 +51,7 @@ export function createPushClient(config: PushClientConfig): PushClient {
 function leasePlatform<P extends Platform>(
   platform: P,
   configs: Partial<PlatformConfigs>,
-  { maxQueued, rateLimit, hooks }: PushClientConfig,
+  { maxQueued, hooks }: PushClientConfig,
 ): AdapterLease | undefined {
   const platformConfig: PlatformConfigs[P] | undefined = configs[platform]
   const factory: AdapterFactory<P> | undefined = factories[platform]
@@ -68,13 +61,13 @@ function leasePlatform<P extends Platform>(
     onConnection &&
     ((event: ConnectionEvent) => void observe(() => onConnection(event)))
   return leaseAdapter(platform, platformConfig, () =>
-    admit(factory(platformConfig, { onEvent }), { maxQueued, rateLimit }),
+    admit(factory(platformConfig, { onEvent }), { maxQueued }),
   )
 }
 
 export function createClient(
   adapters: Partial<Record<Platform, Adapter>>,
-  { hooks = {}, retry }: ClientOptions = {},
+  { hooks = {} }: ClientOptions = {},
   onClose: (options?: CloseOptions) => Promise<void> = async (options) => {
     await Promise.all(
       Object.values(adapters).map((adapter) => adapter.close(options)),
@@ -98,12 +91,12 @@ export function createClient(
     let result: SendResult
     if (adapter) {
       if (onRequest) await observe(() => onRequest({ target, message }))
-      result = retry
-        ? await deliver(adapter, target, message, retry, () => closed, signal)
-        : await sendOnce(adapter, target, message, signal)
+      const started = performance.now()
+      const sent = await sendWith(adapter, target, message, signal)
+      result = { ...sent, durationMs: performance.now() - started }
     } else {
       const reason = "not_configured"
-      result = { status: "rejected", reason, target, ...NOT_SENT }
+      result = { status: "rejected", reason, target, durationMs: 0 }
     }
     if (onResult) await observe(() => onResult(result))
     return result
@@ -216,52 +209,6 @@ async function* run(
       await closing
     }
   }
-}
-
-async function sendOnce(
-  adapter: Adapter,
-  target: PushTarget,
-  message: PushMessage,
-  signal?: AbortSignal,
-): Promise<SendResult> {
-  const started = performance.now()
-  const result = await sendWith(adapter, target, message, signal)
-  return { ...result, attempts: 1, durationMs: performance.now() - started }
-}
-
-async function deliver(
-  adapter: Adapter,
-  target: PushTarget,
-  message: PushMessage,
-  retry: RetryOptions,
-  isClosed: () => boolean,
-  signal?: AbortSignal,
-): Promise<SendResult> {
-  const started = performance.now()
-  for (let attempts = 1; ; attempts++) {
-    const result = await sendWith(adapter, target, message, signal)
-    const elapsed = performance.now() - started
-    const wait = backoff(result, attempts, retry)
-    const deadlineMs = retry.deadlineMs ?? Infinity
-    if (wait === undefined || isClosed() || elapsed + wait > deadlineMs) {
-      return { ...result, attempts, durationMs: elapsed }
-    }
-    await delay(wait, undefined, { signal })
-  }
-}
-
-function backoff(
-  { status, retryAfterSeconds = 0 }: DeliveryResult,
-  attempts: number,
-  retry: RetryOptions,
-): number | undefined {
-  const retryable =
-    status === "retryable" || (status === "uncertain" && retry.retryUncertain)
-  if (!retryable || attempts >= retry.attempts) return undefined
-  const base = retry.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS
-  const max = retry.maxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS
-  const jittered = Math.random() * Math.min(max, base * 2 ** (attempts - 1))
-  return Math.max(jittered, retryAfterSeconds * 1000)
 }
 
 async function sendWith(

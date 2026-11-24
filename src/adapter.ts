@@ -25,7 +25,6 @@ export interface Adapter<T extends PushTarget = PushTarget> {
     options: AdapterSendOptions,
   ): Promise<DeliveryResult>
   close(options?: CloseOptions): Promise<void>
-  readonly origin?: string
   stats?(): Record<string, OriginStats>
 }
 
