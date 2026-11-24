@@ -47,7 +47,7 @@ await push.close()
 - **`send(targets, message, { concurrency, signal })`** resolves with one result per target, in input order. Aborting the signal rejects the call, and so does an unexpected error from a send; either way no further targets are sent.
 - **`sendStream(targets, message, { concurrency, signal })`** takes any iterable or async iterable of targets and yields results as they complete. It only pulls the next target while fewer than `concurrency` (default 100) sends are in flight. `concurrency` must be a whole number of at least 1.
 - **`close()`** releases connections. Clients created with identical credentials share connections, so a provider per project does not open one connection each.
-- **Messages are encoded once per send**, not once per device, so do not change a message object while a send that uses it is running.
+- **A message object is encoded once and that encoding is reused** for every device and every later send of the same object, so treat a message as read-only once sent and build a new object for new content.
 - **Hooks**: `onRequest({ target, message })` runs before each send, `onResult(result)` after it. Hooks only observe: an error thrown by a hook is ignored and cannot change what is delivered or what `send` returns.
 
 The message has shared fields (`title`, `body`, `data`, `badge`, `sound`, `threadId`, `category`, `collapseKey`, `ttlSeconds`, `priority`) and one override block per platform (`apns`, `fcm`, `web`, `adm`), each with a `raw` escape hatch for fields the library does not model. FCM only accepts string values in `data`, so the FCM adapter sends any value that is not a string as `JSON.stringify(value)`.
