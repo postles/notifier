@@ -21,10 +21,12 @@ import {
   type WebConfig,
   type WebOverrides,
   type WebReason,
+  type WebPushSubscription,
   type WebTarget,
 } from "./web/types"
 
 export type PushTarget = ApnsTarget | FcmTarget | WebTarget | AdmTarget
+export type PushInput = string | WebPushSubscription | PushTarget
 
 export type Platform = PushTarget["platform"]
 
@@ -121,12 +123,12 @@ export interface SendOptions {
 
 export interface PushClient {
   send(
-    targets: readonly PushTarget[],
+    targets: readonly PushInput[],
     message: PushMessage,
     options?: SendOptions,
   ): Promise<SendResult[]>
   sendStream(
-    targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
+    targets: AsyncIterable<PushInput> | Iterable<PushInput>,
     message: PushMessage,
     options?: SendOptions,
   ): AsyncIterable<SendResult>
