@@ -12,6 +12,7 @@ import {
 } from "../test/fixtures"
 import { type PushMessage } from "../types"
 import { createFcmAdapter, type FcmAdapterOptions } from "./adapter"
+import { buildPayload, encodeBody } from "./payload"
 import { type FcmTarget } from "./types"
 
 const config = {
@@ -289,5 +290,52 @@ describe("createFcmAdapter", () => {
 
     expect(Object.keys(sent)).toEqual(["status", "target"])
     expect(Object.keys(rejected)).toEqual(["status", "reason", "target"])
+  })
+})
+
+describe("encodeBody", () => {
+  it("splices any token into the cached body byte for byte", () => {
+    const rawToken: PushMessage = {
+      title: "Hi",
+      fcm: { raw: { token: "raw" } },
+    }
+    const messages: PushMessage[] = [
+      {},
+      { title: "Your order shipped", data: { orderId: 42 }, ttlSeconds: 60 },
+      { body: "It arrives on Thursday", fcm: { delivery: "data-only" } },
+      rawToken,
+    ]
+    const tokens = [
+      "device-1",
+      'quo"te',
+      "\u00fcnic\u00f8de \u{1F4E6}",
+      "back\\slash",
+    ]
+
+    for (const message of messages) {
+      for (const token of tokens) {
+        expect(encodeBody(token, message)).toBe(
+          JSON.stringify({ message: buildPayload(token, message) }),
+        )
+      }
+    }
+    expect(JSON.parse(encodeBody("device-1", rawToken)).message.token).toBe(
+      "raw",
+    )
+  })
+
+  it("builds once per message", () => {
+    let builds = 0
+    const message: PushMessage = {
+      title: "Your order shipped",
+      get data() {
+        builds++
+        return { orderId: "42" }
+      },
+    }
+
+    for (let i = 0; i < 1000; i++) encodeBody(`device-${i}`, message)
+
+    expect(builds).toBe(1)
   })
 })

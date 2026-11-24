@@ -5,12 +5,7 @@ import { readPrivateKey, signJwt } from "../jwt"
 import { share } from "../pool"
 import { header, toSendResult } from "../response"
 import { type IssuedToken, TokenCache } from "../tokens"
-import {
-  buildHeaders,
-  buildPayload,
-  encodePayload,
-  resolvePushType,
-} from "./payload"
+import { encodeRequest } from "./payload"
 import { APNS_STATUS, APNS_STATUS_BY_HTTP, apnsReason } from "./statuses"
 import { type ApnsConfig, type ApnsTarget } from "./types"
 
@@ -60,19 +55,12 @@ export function createApnsAdapter(
 
   return {
     async send(target, message, { signal }) {
-      const nowMs = now()
-      const pushType = resolvePushType(target, message)
-      const body = encodePayload(
-        pushType,
-        buildPayload(pushType, message, nowMs),
-      )
-      const headers = buildHeaders({
-        pushType,
+      const { body, headers } = encodeRequest(
         target,
         message,
-        defaultTopic: config.topic,
-        nowMs,
-      })
+        config.topic,
+        now(),
+      )
       const url = `${origin}/3/device/${encodeURIComponent(target.token)}`
       const post = (token: string) =>
         http.request(url, {

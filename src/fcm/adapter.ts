@@ -9,7 +9,7 @@ import {
   toSendResult,
 } from "../response"
 import { type IssuedToken, TokenCache } from "../tokens"
-import { buildPayload } from "./payload"
+import { encodeBody } from "./payload"
 import { fcmError } from "./statuses"
 import { type FcmConfig, type FcmTarget } from "./types"
 
@@ -105,7 +105,7 @@ export function createFcmAdapter(
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json; charset=utf-8",
         },
-        body: JSON.stringify({ message: buildPayload(target.token, message) }),
+        body: encodeBody(target.token, message),
         signal,
       })
       const body = parseJson(response.body)

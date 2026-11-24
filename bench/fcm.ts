@@ -30,6 +30,7 @@ const adapter = createFcmAdapter(
 const client = createClient({ fcm: adapter })
 const targets = Array.from({ length: SENDS }, (_, i) => fcm(`device-${i}`))
 
+const cpu = process.cpuUsage()
 const started = performance.now()
 let sent = 0
 for await (const result of client.sendStream(
@@ -40,10 +41,12 @@ for await (const result of client.sendStream(
   if (result.status === "sent") sent++
 }
 const seconds = (performance.now() - started) / 1000
+const { user, system } = process.cpuUsage(cpu)
 
 console.log(
   `${sent}/${SENDS} sent in ${seconds.toFixed(2)}s at concurrency ${concurrency}: ` +
-    `${Math.round(SENDS / seconds)} sends/s over ${server.sessionCount()} HTTP/2 session(s)`,
+    `${Math.round(SENDS / seconds)} sends/s over ${server.sessionCount()} HTTP/2 session(s), ` +
+    `${((user + system) / SENDS).toFixed(1)}ms CPU per 1,000 sends`,
 )
 await adapter.close()
 await server.close()

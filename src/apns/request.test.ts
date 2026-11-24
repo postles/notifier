@@ -7,11 +7,25 @@ import {
   buildHeaders,
   buildPayload,
   encodePayload,
+  encodeRequest,
   resolvePushType,
 } from "./payload"
 import { type ApnsPushType } from "./types"
 
 const NOW_MS = 1_700_000_000_000
+const TOPIC = "com.example.app"
+
+const PUSH_TYPES: ApnsPushType[] = [
+  "alert",
+  "background",
+  "location",
+  "voip",
+  "complication",
+  "fileprovider",
+  "mdm",
+  "liveactivity",
+  "pushtotalk",
+]
 
 const liveActivity: PushMessage = {
   title: "Order 42",
@@ -54,7 +68,6 @@ describe("APNs headers", () => {
         "apns-push-type": pushType,
         "apns-topic": topic,
         "apns-priority": priority,
-        "apns-id": expect.stringMatching(/^[0-9a-f-]{36}$/),
       })
     }
     expect(
@@ -166,5 +179,81 @@ describe("APNs payload", () => {
     expect(() => encodePayload("voip", sized(5121))).toThrow(
       new PayloadTooLargeError(5121, 5120),
     )
+  })
+})
+
+describe("APNs request cache", () => {
+  it("encodes every push type exactly as the builders do, without apns-id", () => {
+    for (const pushType of PUSH_TYPES) {
+      const message: PushMessage = {
+        ...liveActivity,
+        ttlSeconds: 60,
+        collapseKey: "order-42",
+      }
+      const target = apns("t", { pushType })
+      const request = encodeRequest(target, message, TOPIC, NOW_MS)
+
+      expect(request.body).toBe(
+        encodePayload(pushType, buildPayload(pushType, message, NOW_MS)),
+      )
+      expect(request.headers).toEqual(
+        buildHeaders({
+          pushType,
+          target,
+          message,
+          defaultTopic: TOPIC,
+          nowMs: NOW_MS,
+        }),
+      )
+      expect(request.headers).not.toHaveProperty("apns-id")
+    }
+  })
+
+  it("builds once per message, push type and topic", () => {
+    let builds = 0
+    const message: PushMessage = {
+      title: "Your order shipped",
+      get data() {
+        builds++
+        return { orderId: "42" }
+      },
+    }
+
+    for (let i = 0; i < 1000; i++) {
+      encodeRequest(apns(`device-${i}`), message, TOPIC, NOW_MS)
+    }
+    expect(builds).toBe(1)
+    encodeRequest(
+      apns("t", { topic: "com.example.other" }),
+      message,
+      TOPIC,
+      NOW_MS,
+    )
+    expect(builds).toBe(2)
+    encodeRequest(apns("t", { pushType: "voip" }), message, TOPIC, NOW_MS)
+    expect(builds).toBe(3)
+  })
+
+  it("rebuilds a cached message in a later clock second", () => {
+    const message: PushMessage = { title: "Hi", ttlSeconds: 60 }
+    const expiration = (nowMs: number) =>
+      encodeRequest(apns("t"), message, TOPIC, nowMs).headers["apns-expiration"]
+
+    expect(expiration(NOW_MS)).toBe("1700000060")
+    expect(expiration(NOW_MS + 999)).toBe("1700000060")
+    expect(expiration(NOW_MS + 3_600_000)).toBe("1700003660")
+  })
+
+  it("rejects an oversized payload for every target", () => {
+    const message: PushMessage = {
+      title: "Hi",
+      data: { pad: "x".repeat(5000) },
+    }
+
+    for (const token of ["a", "b", "c"]) {
+      expect(() => encodeRequest(apns(token), message, TOPIC, NOW_MS)).toThrow(
+        PayloadTooLargeError,
+      )
+    }
   })
 })
