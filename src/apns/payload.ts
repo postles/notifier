@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto"
 import { type OutgoingHttpHeaders } from "node:http2"
 
 import { PayloadTooLargeError } from "../errors"
+import { MessageCache } from "../memo"
 import { compact, deepMerge, type PlainObject } from "../objects"
 import { type PushMessage } from "../types"
 import {
@@ -27,6 +27,34 @@ const TOPIC_SUFFIXES: Record<ApnsPushType, string> = {
   mdm: "",
   liveactivity: ".push-type.liveactivity",
   pushtotalk: ".voip-ptt",
+}
+
+export interface ApnsRequest {
+  second: number
+  body: string
+  headers: OutgoingHttpHeaders
+}
+
+const requests = new MessageCache<ApnsRequest>()
+
+export function encodeRequest(
+  target: ApnsTarget,
+  message: PushMessage,
+  defaultTopic: string | undefined,
+  nowMs: number,
+): ApnsRequest {
+  const pushType = resolvePushType(target, message)
+  const second = Math.floor(nowMs / 1000)
+  return requests.get(
+    message,
+    `${pushType} ${target.topic ?? defaultTopic}`,
+    () => ({
+      second,
+      body: encodePayload(pushType, buildPayload(pushType, message, nowMs)),
+      headers: buildHeaders({ pushType, target, message, defaultTopic, nowMs }),
+    }),
+    (entry) => entry.second === second,
+  )
 }
 
 export interface HeaderOptions {
@@ -62,7 +90,6 @@ export function buildHeaders(options: HeaderOptions): OutgoingHttpHeaders {
     ),
     "apns-priority":
       pushType === "background" || message.priority === "normal" ? "5" : "10",
-    "apns-id": randomUUID(),
   }
   if (message.ttlSeconds !== undefined) {
     headers["apns-expiration"] =
