@@ -5,6 +5,7 @@ import { type Adapter } from "./adapter"
 import { createClient, createPushClient } from "./client"
 import { createFcmAdapter, type FcmAdapterOptions } from "./fcm/adapter"
 import { observe } from "./hooks"
+import { leaseAdapter } from "./pool"
 import { apns, fcm, web } from "./targets"
 import { serveJson, testKeys } from "./test/fixtures"
 import {
@@ -246,7 +247,7 @@ describe("createPushClient", () => {
     expect(result).toMatchObject({ status: "retryable", retryAfterSeconds: 7 })
   })
 
-  it("close({ timeoutMs }) resolves queued sends as retryable and in-flight ones as uncertain", async () => {
+  it("close({ timeoutMs }) resolves waiting sends as retryable and in-flight ones as uncertain", async () => {
     let arrived = () => {}
     const inFlight = new Promise<void>((resolve) => (arrived = resolve))
     const handler = answerToken(() => arrived())
@@ -264,5 +265,68 @@ describe("createPushClient", () => {
       { status: "retryable" },
       { status: "retryable" },
     ])
+  })
+
+  it("passes a 429's Retry-After through and sends the next push without waiting", async () => {
+    let sends = 0
+    const json = await serveJson(({ path }) => {
+      if (path === "/token") {
+        return { status: 200, body: { access_token: "t", expires_in: 3600 } }
+      }
+      sends++
+      if (sends > 1) return { status: 200, body: { name: "m" } }
+      return { status: 429, headers: { "retry-after": "2" } }
+    })
+    server = json
+    const client = createClient({ fcm: fcmAdapter(json) })
+
+    const [throttled] = await client.send([fcm("a")], {})
+    const [next] = await client.send([fcm("b")], {})
+    await client.close()
+
+    expect(throttled).toMatchObject({
+      status: "retryable",
+      retryAfterSeconds: 2,
+    })
+    expect(next?.status).toBe("sent")
+    expect(next?.durationMs).toBeLessThan(1_000)
+  })
+
+  it("keeps parallel sends from two clients on one shared adapter within the stream limit", async () => {
+    let open = 0
+    let maxOpen = 0
+    const handler = answerToken((stream) => {
+      open++
+      maxOpen = Math.max(maxOpen, open)
+      stream.on("close", () => open--)
+      stream.resume()
+      stream.on("end", () => {
+        setTimeout(() => {
+          if (stream.destroyed) return
+          stream.respond({ ":status": 200 })
+          stream.end("{}")
+        }, 10)
+      })
+    })
+    const shared = await startFakeHttp2Server(handler, {
+      maxConcurrentStreams: 2,
+    })
+    server = shared
+    const create = () => fcmAdapter(shared, { maxConnections: 2 })
+    const leases = [1, 2].map(() => leaseAdapter("fcm", fcmConfig, create))
+    const targets = Array.from({ length: 10 }, (_, i) => fcm(`device-${i}`))
+
+    const results = await Promise.all(
+      leases.map(({ adapter }) =>
+        createClient({ fcm: adapter }).send(targets, {}),
+      ),
+    )
+    for (const lease of leases) await lease.release()
+
+    expect(leases[0]?.adapter).toBe(leases[1]?.adapter)
+    expect(results.flat().map((result) => result.status)).toEqual(
+      Array(20).fill("sent"),
+    )
+    expect(maxOpen).toBeLessThanOrEqual(2 * 2)
   })
 })

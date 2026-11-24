@@ -1,4 +1,4 @@
-import { type Adapter, type AdapterOptions, connectionStats } from "../adapter"
+import { type Adapter, type AdapterOptions } from "../adapter"
 import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
@@ -119,6 +119,6 @@ export function createFcmAdapter(
     },
 
     close: (closeOptions) => http.close(closeOptions),
-    stats: () => connectionStats(http),
+    stats: () => http.stats(),
   }
 }

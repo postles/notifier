@@ -1,4 +1,4 @@
-import { type Http2Client, type Http2ClientOptions } from "./http2"
+import { type Http2ClientOptions } from "./http2"
 import {
   type CloseOptions,
   type DeliveryResult,
@@ -32,18 +32,3 @@ export type AdapterFactory<P extends Platform> = (
   config: PlatformConfigs[P],
   options?: AdapterOptions,
 ) => Adapter<Extract<PushTarget, { platform: P }>>
-
-export function connectionStats(
-  http: Http2Client,
-): Record<string, OriginStats> {
-  return Object.fromEntries(
-    Object.entries(http.stats()).map(([origin, counts]) => [
-      origin,
-      {
-        sessions: counts.sessions,
-        inFlight: counts.streams,
-        queued: counts.waiting,
-      },
-    ]),
-  )
-}

@@ -48,7 +48,7 @@ await push.close({ timeoutMs: 10_000 })
 - **`sendStream(targets, message, { concurrency, signal })`** takes any iterable or async iterable of targets and yields results as they complete. It only pulls the next target while fewer than `concurrency` (default 100) sends are in flight. `concurrency` must be a whole number of at least 1.
 - **`close({ timeoutMs })`** stops new sends and releases connections. Clients created with identical credentials share connections, so a provider per project does not open one connection each. The last client to close a shared connection drains it: sends still waiting resolve `retryable`, sends still in flight after `timeoutMs` (default 10 seconds) resolve `uncertain`, and none of them throws. A client that shares its connection with another client only lets go of it.
 - **A message object is encoded once and that encoding is reused** for every device and every later send of the same object, so treat a message as read-only once sent and build a new object for new content.
-- **`stats()`** returns, per origin, the open `sessions`, and the sends `inFlight` and `queued`.
+- **`stats()`** returns, per origin, the open `sessions`, the requests in flight (`streams`), and the requests `waiting` for a free stream or a session to open.
 - **Hooks**: `onRequest({ target, message })` runs before each send, `onResult(result)` after it, and `onConnection(event)` on each connection event (`connect`, `goaway`, `ping_timeout`, `idle_close`, `rotate`, `close`) with its `origin`. Hooks only observe: an error thrown by a hook is ignored and cannot change what is delivered or what `send` returns. A hook that is not set costs nothing per send.
 
 The message has shared fields (`title`, `body`, `data`, `badge`, `sound`, `threadId`, `category`, `collapseKey`, `ttlSeconds`, `priority`) and one override block per platform (`apns`, `fcm`, `web`, `adm`), each with a `raw` escape hatch for fields the library does not model. FCM only accepts string values in `data`, so the FCM adapter sends any value that is not a string as `JSON.stringify(value)`.
@@ -57,20 +57,18 @@ Each result has a `status`:
 
 - `sent`: accepted by the push service; `id` holds its message id when it returns one.
 - `invalid_token`: the device or subscription is gone; stop sending to it.
-- `retryable`: the push was provably not delivered, so sending it again is safe: a refused stream, a failed connection, a full queue (`queue_full`), HTTP 429 or 503, or a service-side retry reason. `retryAfterSeconds` is set when the service gave one, either as seconds or as an HTTP date.
+- `retryable`: the push was provably not delivered, so sending it again is safe: a refused stream, a failed connection, HTTP 429 or 503, or a service-side retry reason. `retryAfterSeconds` is set when the service gave one, either as seconds or as an HTTP date.
 - `uncertain`: the request reached the service but no clear answer came back (a timeout or a reset after the write, or a server error other than 503 such as a 502 from a proxy or FCM `INTERNAL`), so the push may have arrived. Retrying it can show the notification twice; retry only when a duplicate is better than a missed push.
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
 
 `reason` is a typed union of the real APNs reasons, FCM error codes, Web Push and ADM errors, plus the transport reasons above. Every result also has `durationMs`.
 
-## Queue cap
+## Retrying and rate limits
 
-`createPushClient({ ..., maxQueued: 10_000 })` caps the sends one shared connection holds at once, waiting or in flight (default 10,000). Past it, a send resolves `retryable` with reason `queue_full` straight away instead of piling up memory. `concurrency` on `send` and `sendStream` still limits each call on its own.
+The library does not retry, rate limit or hold sends back: it reports what happened, with `retryAfterSeconds` when the service asked for a wait, and the caller decides when to send again. The only wait is for a free HTTP/2 stream or a connection that is still opening, within the request timeout.
 
-The library does not retry or rate limit: it reports what happened, with `retryAfterSeconds` when the service asked for a wait, and the caller decides when to send again.
-
-The cap belongs to the shared connection, so clients with the same credentials share it too: the client that opens the connection sets it, and later clients with the same credentials use that value, whatever they pass. The same goes for the `onConnection` hook: only the opening client's hook receives connection events, and it keeps receiving them until the shared connection closes.
+Clients with the same credentials share one connection, and with it the `onConnection` hook of the client that opened it: only that client's hook receives connection events, and it keeps receiving them until the shared connection closes.
 
 ## APNs
 

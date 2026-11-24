@@ -1,7 +1,6 @@
 import { performance } from "node:perf_hooks"
 
 import { type Adapter, type AdapterFactory } from "./adapter"
-import { admit } from "./admission"
 import { createApnsAdapter } from "./apns/adapter"
 import { TransportError } from "./errors"
 import { createFcmAdapter } from "./fcm/adapter"
@@ -51,7 +50,7 @@ export function createPushClient(config: PushClientConfig): PushClient {
 function leasePlatform<P extends Platform>(
   platform: P,
   configs: Partial<PlatformConfigs>,
-  { maxQueued, hooks }: PushClientConfig,
+  { hooks }: PushClientConfig,
 ): AdapterLease | undefined {
   const platformConfig: PlatformConfigs[P] | undefined = configs[platform]
   const factory: AdapterFactory<P> | undefined = factories[platform]
@@ -61,7 +60,7 @@ function leasePlatform<P extends Platform>(
     onConnection &&
     ((event: ConnectionEvent) => void observe(() => onConnection(event)))
   return leaseAdapter(platform, platformConfig, () =>
-    admit(factory(platformConfig, { onEvent }), { maxQueued }),
+    factory(platformConfig, { onEvent }),
   )
 }
 

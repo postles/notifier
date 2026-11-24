@@ -58,7 +58,7 @@ export type SendStatus =
 export type TransportReason =
   "refused_stream" | "reset" | "timeout" | "connection_failed"
 
-export type ClientReason = "not_configured" | "queue_full"
+export type ClientReason = "not_configured"
 
 export type SendReason =
   | ApnsReason
@@ -98,20 +98,16 @@ export interface PushHooks {
 
 export type ConnectionEvent = Http2Event
 
-export interface AdmissionLimits {
-  /** Most sends one shared adapter holds at once, waiting or in flight. */
-  maxQueued?: number
-}
-
-export interface PushClientConfig
-  extends Partial<PlatformConfigs>, AdmissionLimits {
+export interface PushClientConfig extends Partial<PlatformConfigs> {
   hooks?: PushHooks
 }
 
 export interface OriginStats {
   sessions: number
-  inFlight: number
-  queued: number
+  /** Requests in flight. */
+  streams: number
+  /** Requests waiting for a free stream or a session to open. */
+  waiting: number
 }
 
 export interface CloseOptions {

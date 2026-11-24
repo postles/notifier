@@ -1,4 +1,4 @@
-import { type Adapter, type AdapterOptions, connectionStats } from "../adapter"
+import { type Adapter, type AdapterOptions } from "../adapter"
 import { CredentialError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
@@ -88,7 +88,7 @@ export function createApnsAdapter(
     },
 
     close: (closeOptions) => connection.release(closeOptions),
-    stats: () => connectionStats(http),
+    stats: () => http.stats(),
   }
 }
 
