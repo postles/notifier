@@ -28,3 +28,14 @@ export function compact(fields: PlainObject): PlainObject | undefined {
   }
   return defined
 }
+
+export function stringifyValues(
+  data: Record<string, unknown>,
+): Record<string, string> {
+  const strings: Record<string, string> = {}
+  for (const [key, value] of Object.entries(data)) {
+    if (value === undefined || value === null) continue
+    strings[key] = typeof value === "string" ? value : JSON.stringify(value)
+  }
+  return strings
+}

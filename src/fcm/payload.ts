@@ -1,5 +1,5 @@
 import { MessageCache } from "../memo"
-import { compact, deepMerge } from "../objects"
+import { compact, deepMerge, stringifyValues } from "../objects"
 import { type PushMessage, type RawPayload } from "../types"
 
 const BODY_PREFIX = '{"message":{"token":'
@@ -76,15 +76,4 @@ export function buildPayload(token: string, message: PushMessage): RawPayload {
     }),
   }
   return fcm.raw ? deepMerge(payload, fcm.raw) : payload
-}
-
-function stringifyValues(
-  data: Record<string, unknown>,
-): Record<string, string> {
-  const strings: Record<string, string> = {}
-  for (const [key, value] of Object.entries(data)) {
-    if (value === undefined || value === null) continue
-    strings[key] = typeof value === "string" ? value : JSON.stringify(value)
-  }
-  return strings
 }

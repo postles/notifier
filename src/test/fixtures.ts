@@ -1,7 +1,13 @@
 import { generateKeyPairSync, type KeyObject } from "node:crypto"
 import { type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http2"
+import https from "node:https"
+import { type AddressInfo } from "node:net"
 
-import { type FakeHttp2Server, startFakeHttp2Server } from "./http2-server"
+import {
+  type FakeHttp2Server,
+  selfSignedCertificate,
+  startFakeHttp2Server,
+} from "./http2-server"
 
 interface KeyPair {
   privateKey: KeyObject
@@ -60,4 +66,45 @@ export async function serveJson(
     })
   })
   return { ...server, received }
+}
+
+export interface HttpsJsonServer {
+  origin: string
+  ca: string
+  received: ReceivedRequest[]
+  close(): Promise<void>
+}
+
+export async function serveHttpsJson(
+  handle: (request: ReceivedRequest) => JsonReply | Promise<JsonReply>,
+): Promise<HttpsJsonServer> {
+  const { key, cert } = selfSignedCertificate()
+  const received: ReceivedRequest[] = []
+  const server = https.createServer({ key, cert }, (req, res) => {
+    const chunks: Buffer[] = []
+    req.on("data", (chunk: Buffer) => chunks.push(chunk))
+    req.on("end", async () => {
+      const request = {
+        path: req.url ?? "",
+        headers: req.headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      }
+      received.push(request)
+      const reply = await handle(request)
+      res.writeHead(reply.status, reply.headers)
+      res.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    origin: `https://127.0.0.1:${port}`,
+    ca: cert,
+    received,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections()
+        server.close(() => resolve())
+      }),
+  }
 }

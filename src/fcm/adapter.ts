@@ -1,8 +1,9 @@
 import { type Adapter, type AdapterOptions } from "../adapter"
-import { CredentialError, TransportError } from "../errors"
+import { CredentialError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
-import { parseJson, retryAfterSeconds, toSendResult } from "../response"
+import { bearerToken, readAccessToken } from "../oauth"
+import { parseJson, toSendResult } from "../response"
 import { type IssuedToken, TokenCache } from "../tokens"
 import { encodeBody } from "./payload"
 import { fcmError } from "./statuses"
@@ -14,8 +15,6 @@ export const TOKEN_URL = "https://oauth2.googleapis.com/token"
 const SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 const GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 const ASSERTION_LIFETIME_SECONDS = 3600
-const DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS = 3600
-const REFRESH_BEFORE_SECONDS = 300
 
 export interface FcmAdapterOptions extends AdapterOptions {
   tokenUrl?: string
@@ -56,47 +55,16 @@ export function createFcmAdapter(
         assertion,
       }).toString(),
     })
-    const body = parseJson(response.body)
-    if (response.status === 200 && typeof body?.access_token === "string") {
-      const lifetime =
-        typeof body.expires_in === "number"
-          ? body.expires_in
-          : DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS
-      const refreshBefore = Math.min(REFRESH_BEFORE_SECONDS, lifetime / 2)
-      const expiresAt = issuedAt + lifetime
-      return {
-        token: body.access_token,
-        refreshAtMs: (expiresAt - refreshBefore) * 1000,
-      }
-    }
-    if (response.status === 429 || response.status >= 500) {
-      throw new TransportError(
-        undefined,
-        `OAuth token endpoint answered ${response.status}`,
-        {
-          written: false,
-          retryAfterSeconds: retryAfterSeconds(response, now()),
-        },
-      )
-    }
-    throw new CredentialError("fcm", "privateKey", "Google refused the account")
+    return readAccessToken(response, nowMs, refused)
   }
   const tokens = new TokenCache(fetchToken, now)
+  const refused = () =>
+    new CredentialError("fcm", "privateKey", "Google refused the account")
 
   return {
     async send(target, message, { signal }) {
-      let accessToken: string
-      try {
-        accessToken = await tokens.get()
-      } catch (error) {
-        if (error instanceof CredentialError) {
-          return { status: "auth_error", target }
-        }
-        if (!(error instanceof TransportError)) throw error
-        const { reason, message, retryAfterSeconds } = error
-        const options = { cause: error, written: false, retryAfterSeconds }
-        throw new TransportError(reason, message, options)
-      }
+      const accessToken = await bearerToken(tokens)
+      if (accessToken === undefined) return { status: "auth_error", target }
 
       const response = await http.request(url, {
         headers: {

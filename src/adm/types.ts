@@ -1,4 +1,5 @@
 import { type RawPayload } from "../types"
+import { type ADM_STATUS } from "./statuses"
 
 export interface AdmTarget {
   platform: "adm"
@@ -6,23 +7,12 @@ export interface AdmTarget {
 }
 
 export interface AdmOverrides {
+  /** Defaults to the message's `collapseKey`; at most 64 characters. */
   consolidationKey?: string
   raw?: RawPayload
 }
 
-export type AdmReason =
-  | "InvalidRegistrationId"
-  | "InvalidData"
-  | "InvalidConsolidationKey"
-  | "InvalidExpiration"
-  | "InvalidChecksum"
-  | "InvalidType"
-  | "Unregistered"
-  | "AccessTokenExpired"
-  | "MessageTooLarge"
-  | "MaxRateExceeded"
-  | "ServiceUnavailable"
-  | "InternalServerError"
+export type AdmReason = keyof typeof ADM_STATUS
 
 export interface AdmConfig {
   clientId: string
