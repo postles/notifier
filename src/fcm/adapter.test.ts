@@ -188,7 +188,7 @@ describe("createFcmAdapter", () => {
         reason: "UNAVAILABLE",
         retryAfterSeconds: 5,
       },
-      internal: { status: "retryable", reason: "INTERNAL" },
+      internal: { status: "uncertain", reason: "INTERNAL" },
       thirdParty: { status: "auth_error", reason: "THIRD_PARTY_AUTH_ERROR" },
       unspecified: { status: "rejected", reason: "UNSPECIFIED_ERROR" },
     })

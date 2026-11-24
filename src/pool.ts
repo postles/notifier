@@ -2,10 +2,10 @@ import { createHash } from "node:crypto"
 
 import { type Adapter } from "./adapter"
 import { normalizePem } from "./jwt"
-import { type Platform } from "./types"
+import { type CloseOptions, type Platform } from "./types"
 
 interface Closable {
-  close(): Promise<void>
+  close(options?: CloseOptions): Promise<void>
 }
 
 interface PoolEntry {
@@ -15,12 +15,12 @@ interface PoolEntry {
 
 export interface Lease<T extends Closable> {
   value: T
-  release(): Promise<void>
+  release(options?: CloseOptions): Promise<void>
 }
 
 export interface AdapterLease {
   adapter: Adapter
-  release(): Promise<void>
+  release(options?: CloseOptions): Promise<void>
 }
 
 const pool = new Map<string, PoolEntry>()
@@ -40,13 +40,13 @@ export function share<T extends Closable>(
   let released = false
   return {
     value: leased.value as T,
-    async release() {
+    async release(options) {
       if (released) return
       released = true
       leased.refs--
       if (leased.refs > 0) return
       pool.delete(key)
-      await leased.value.close()
+      await leased.value.close(options)
     },
   }
 }

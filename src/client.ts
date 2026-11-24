@@ -1,9 +1,15 @@
+import { performance } from "node:perf_hooks"
+
 import { type Adapter, type AdapterFactory } from "./adapter"
 import { createApnsAdapter } from "./apns/adapter"
 import { TransportError } from "./errors"
 import { createFcmAdapter } from "./fcm/adapter"
+import { observe } from "./hooks"
 import { type AdapterLease, leaseAdapter } from "./pool"
 import {
+  type CloseOptions,
+  type ConnectionEvent,
+  type DeliveryResult,
   type Platform,
   type PlatformConfigs,
   type PushClient,
@@ -24,34 +30,50 @@ const factories: { [P in Platform]?: AdapterFactory<P> } = {
 
 const PLATFORMS = Object.keys(factories) as Platform[]
 
+export interface ClientOptions {
+  hooks?: PushHooks
+}
+
 export function createPushClient(config: PushClientConfig): PushClient {
   const leases = PLATFORMS.flatMap((platform) => {
-    const lease = leasePlatform(platform, config)
+    const lease = leasePlatform(platform, config, config)
     return lease ? [[platform, lease] as const] : []
   })
   const adapters = Object.fromEntries(
     leases.map(([platform, lease]) => [platform, lease.adapter]),
   )
-  return createClient(adapters, config.hooks, async () => {
-    await Promise.all(leases.map(([, lease]) => lease.release()))
+  return createClient(adapters, config, async (options) => {
+    await Promise.all(leases.map(([, lease]) => lease.release(options)))
   })
 }
 
 function leasePlatform<P extends Platform>(
   platform: P,
-  config: Partial<PlatformConfigs>,
+  configs: Partial<PlatformConfigs>,
+  { hooks }: PushClientConfig,
 ): AdapterLease | undefined {
-  const platformConfig: PlatformConfigs[P] | undefined = config[platform]
+  const platformConfig: PlatformConfigs[P] | undefined = configs[platform]
   const factory: AdapterFactory<P> | undefined = factories[platform]
   if (!platformConfig || !factory) return undefined
-  return leaseAdapter(platform, platformConfig, () => factory(platformConfig))
+  const onConnection = hooks?.onConnection
+  const onEvent =
+    onConnection &&
+    ((event: ConnectionEvent) => void observe(() => onConnection(event)))
+  return leaseAdapter(platform, platformConfig, () =>
+    factory(platformConfig, { onEvent }),
+  )
 }
 
 export function createClient(
   adapters: Partial<Record<Platform, Adapter>>,
-  hooks: PushHooks = {},
-  onClose: () => Promise<void> = async () => {},
+  { hooks = {} }: ClientOptions = {},
+  onClose: (options?: CloseOptions) => Promise<void> = async (options) => {
+    await Promise.all(
+      Object.values(adapters).map((adapter) => adapter.close(options)),
+    )
+  },
 ): PushClient {
+  const { onRequest, onResult } = hooks
   let closed = false
 
   const assertOpen = () => {
@@ -67,12 +89,15 @@ export function createClient(
     const adapter = adapters[target.platform]
     let result: SendResult
     if (adapter) {
-      await observe(() => hooks.onRequest?.({ target, message }))
-      result = await sendWith(adapter, target, message, signal)
+      if (onRequest) await observe(() => onRequest({ target, message }))
+      const started = performance.now()
+      const sent = await sendWith(adapter, target, message, signal)
+      result = { ...sent, durationMs: performance.now() - started }
     } else {
-      result = { status: "rejected", reason: "not_configured", target }
+      const reason = "not_configured"
+      result = { status: "rejected", reason, target, durationMs: 0 }
     }
-    await observe(() => hooks.onResult?.(result))
+    if (onResult) await observe(() => onResult(result))
     return result
   }
 
@@ -105,10 +130,17 @@ export function createClient(
       }
     },
 
-    async close() {
+    stats() {
+      return Object.assign(
+        {},
+        ...Object.values(adapters).map((adapter) => adapter.stats?.()),
+      )
+    },
+
+    async close(options) {
       if (closed) return
       closed = true
-      await onClose()
+      await onClose(options)
     },
   }
 }
@@ -183,26 +215,18 @@ async function sendWith(
   target: PushTarget,
   message: PushMessage,
   signal?: AbortSignal,
-): Promise<SendResult> {
+): Promise<DeliveryResult> {
   try {
     return await adapter.send(target, message, { signal })
   } catch (error) {
     signal?.throwIfAborted()
     if (!(error instanceof TransportError)) throw error
-    const { reason, retryAfterSeconds } = error
+    const { reason, retryAfterSeconds, written } = error
     return {
-      status: "retryable",
+      status: written ? "uncertain" : "retryable",
       ...(reason && { reason }),
       ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
       target,
     }
-  }
-}
-
-async function observe(hook: () => void | Promise<void>): Promise<void> {
-  try {
-    await hook()
-  } catch {
-    // Hooks only observe; a failing logger must not change what was delivered.
   }
 }

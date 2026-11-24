@@ -210,6 +210,7 @@ describe("APNs adapter", () => {
     })
     expect(await send("unknown")).not.toHaveProperty("reason")
     expect(await send("unknown")).toMatchObject({ status: "retryable" })
+    expect(await send("crashed")).toMatchObject({ status: "uncertain" })
     expect(await send("slow")).toMatchObject({
       status: "retryable",
       retryAfterSeconds: 30,

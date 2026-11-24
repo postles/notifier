@@ -2,12 +2,7 @@ import { type Adapter, type AdapterOptions } from "../adapter"
 import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
-import {
-  parseJson,
-  retryAfterSeconds,
-  statusFromHttp,
-  toSendResult,
-} from "../response"
+import { parseJson, retryAfterSeconds, toSendResult } from "../response"
 import { type IssuedToken, TokenCache } from "../tokens"
 import { encodeBody } from "./payload"
 import { fcmError } from "./statuses"
@@ -74,12 +69,12 @@ export function createFcmAdapter(
         refreshAtMs: (expiresAt - refreshBefore) * 1000,
       }
     }
-    if (statusFromHttp(response.status) === "retryable") {
+    if (response.status === 429 || response.status >= 500) {
       throw new TransportError(
         undefined,
         `OAuth token endpoint answered ${response.status}`,
         {
-          written: true,
+          written: false,
           retryAfterSeconds: retryAfterSeconds(response, now()),
         },
       )
@@ -97,7 +92,10 @@ export function createFcmAdapter(
         if (error instanceof CredentialError) {
           return { status: "auth_error", target }
         }
-        throw error
+        if (!(error instanceof TransportError)) throw error
+        const { reason, message, retryAfterSeconds } = error
+        const options = { cause: error, written: false, retryAfterSeconds }
+        throw new TransportError(reason, message, options)
       }
 
       const response = await http.request(url, {
@@ -120,6 +118,7 @@ export function createFcmAdapter(
       })
     },
 
-    close: () => http.close(),
+    close: (closeOptions) => http.close(closeOptions),
+    stats: () => http.stats(),
   }
 }

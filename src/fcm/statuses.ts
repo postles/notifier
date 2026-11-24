@@ -10,7 +10,7 @@ export const FCM_STATUS = {
   SENDER_ID_MISMATCH: "invalid_token",
   QUOTA_EXCEEDED: "retryable",
   UNAVAILABLE: "retryable",
-  INTERNAL: "retryable",
+  INTERNAL: "uncertain",
   THIRD_PARTY_AUTH_ERROR: "auth_error",
 } as const satisfies Record<string, SendStatus>
 

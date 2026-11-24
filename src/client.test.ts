@@ -1,9 +1,53 @@
-import { describe, expect, it } from "vitest"
+import http2 from "node:http2"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { type Adapter } from "./adapter"
 import { createClient, createPushClient } from "./client"
+import { createFcmAdapter, type FcmAdapterOptions } from "./fcm/adapter"
+import { observe } from "./hooks"
+import { leaseAdapter } from "./pool"
 import { apns, fcm, web } from "./targets"
+import { serveJson, testKeys } from "./test/fixtures"
+import {
+  type FakeHttp2Server,
+  type StreamHandler,
+  startFakeHttp2Server,
+} from "./test/http2-server"
 import { type PushTarget } from "./types"
+
+vi.mock("./hooks", { spy: true })
+
+const fcmConfig = {
+  projectId: "demo-project",
+  clientEmail: "sender@demo-project.iam.gserviceaccount.com",
+  privateKey: testKeys.rsa.escapedPem,
+}
+
+let server: FakeHttp2Server | undefined
+
+afterEach(async () => {
+  await server?.close()
+  server = undefined
+})
+
+const fcmAdapter = (
+  { origin, ca }: FakeHttp2Server,
+  options: Omit<FcmAdapterOptions, "connect" | "origin" | "tokenUrl"> = {},
+) =>
+  createFcmAdapter(fcmConfig, {
+    ...options,
+    connect: { ca },
+    origin,
+    tokenUrl: `${origin}/token`,
+  })
+
+const answerToken =
+  (handle: StreamHandler): StreamHandler =>
+  (stream, headers) => {
+    if (headers[":path"] !== "/token") return handle(stream, headers)
+    stream.respond({ ":status": 200 })
+    stream.end(JSON.stringify({ access_token: "token", expires_in: 3600 }))
+  }
 
 const delayed = (ms: number): Adapter => ({
   async send(target) {
@@ -38,7 +82,12 @@ describe("createPushClient", () => {
     })
 
     await expect(client.send([target], { title: "Hi" })).resolves.toEqual([
-      { status: "rejected", reason: "not_configured", target },
+      {
+        status: "rejected",
+        reason: "not_configured",
+        target,
+        durationMs: 0,
+      },
     ])
   })
 
@@ -55,15 +104,17 @@ describe("createPushClient", () => {
     const client = createClient(
       { apns: delayed(0) },
       {
-        onResult: () => {
-          throw new Error("logger down")
+        hooks: {
+          onResult: () => {
+            throw new Error("logger down")
+          },
         },
       },
     )
 
     const results = await client.send([apns("a")], { title: "Hi" })
 
-    expect(results).toEqual([{ status: "sent", target: apns("a") }])
+    expect(results).toMatchObject([{ status: "sent", target: apns("a") }])
   })
 
   it("stops sending further targets after a send throws", async () => {
@@ -145,6 +196,137 @@ describe("createPushClient", () => {
     resume()
     await stream.return?.()
 
-    expect(first.value).toEqual({ status: "sent", target: apns("a") })
+    expect(first.value).toMatchObject({ status: "sent", target: apns("a") })
+  })
+
+  it("does not call observe when no hooks are set", async () => {
+    vi.mocked(observe).mockClear()
+    const client = createClient({ apns: delayed(0) })
+
+    await client.send([apns("a"), apns("b")], { title: "Hi" })
+
+    expect(observe).not.toHaveBeenCalled()
+  })
+
+  it("reports uncertain for a timeout after the write and retryable for a refused stream", async () => {
+    const handler = answerToken((stream) => {
+      const chunks: Buffer[] = []
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk))
+      stream.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8")
+        if (body.includes("refused")) {
+          stream.close(http2.constants.NGHTTP2_REFUSED_STREAM)
+        }
+      })
+    })
+    server = await startFakeHttp2Server(handler)
+    const client = createClient({
+      fcm: fcmAdapter(server, { timeoutMs: 500 }),
+    })
+
+    const results = await client.send([fcm("stalled"), fcm("refused")], {})
+    await client.close()
+
+    expect(results).toMatchObject([
+      { status: "uncertain", reason: "timeout" },
+      { status: "retryable", reason: "refused_stream" },
+    ])
+  })
+
+  it("reports retryable with retryAfterSeconds when the FCM token endpoint answers 503", async () => {
+    const json = await serveJson(() => ({
+      status: 503,
+      headers: { "retry-after": "7" },
+    }))
+    server = json
+    const client = createClient({ fcm: fcmAdapter(json) })
+
+    const [result] = await client.send([fcm("a")], {})
+    await client.close()
+
+    expect(result).toMatchObject({ status: "retryable", retryAfterSeconds: 7 })
+  })
+
+  it("close({ timeoutMs }) resolves waiting sends as retryable and in-flight ones as uncertain", async () => {
+    let arrived = () => {}
+    const inFlight = new Promise<void>((resolve) => (arrived = resolve))
+    const handler = answerToken(() => arrived())
+    server = await startFakeHttp2Server(handler, { maxConcurrentStreams: 1 })
+    const client = createClient({
+      fcm: fcmAdapter(server, { maxConnections: 1 }),
+    })
+
+    const sending = client.send([fcm("a"), fcm("b"), fcm("c")], {})
+    await inFlight
+    await client.close({ timeoutMs: 50 })
+
+    expect(await sending).toMatchObject([
+      { status: "uncertain" },
+      { status: "retryable" },
+      { status: "retryable" },
+    ])
+  })
+
+  it("passes a 429's Retry-After through and sends the next push without waiting", async () => {
+    let sends = 0
+    const json = await serveJson(({ path }) => {
+      if (path === "/token") {
+        return { status: 200, body: { access_token: "t", expires_in: 3600 } }
+      }
+      sends++
+      if (sends > 1) return { status: 200, body: { name: "m" } }
+      return { status: 429, headers: { "retry-after": "2" } }
+    })
+    server = json
+    const client = createClient({ fcm: fcmAdapter(json) })
+
+    const [throttled] = await client.send([fcm("a")], {})
+    const [next] = await client.send([fcm("b")], {})
+    await client.close()
+
+    expect(throttled).toMatchObject({
+      status: "retryable",
+      retryAfterSeconds: 2,
+    })
+    expect(next?.status).toBe("sent")
+    expect(next?.durationMs).toBeLessThan(1_000)
+  })
+
+  it("keeps parallel sends from two clients on one shared adapter within the stream limit", async () => {
+    let open = 0
+    let maxOpen = 0
+    const handler = answerToken((stream) => {
+      open++
+      maxOpen = Math.max(maxOpen, open)
+      stream.on("close", () => open--)
+      stream.resume()
+      stream.on("end", () => {
+        setTimeout(() => {
+          if (stream.destroyed) return
+          stream.respond({ ":status": 200 })
+          stream.end("{}")
+        }, 10)
+      })
+    })
+    const shared = await startFakeHttp2Server(handler, {
+      maxConcurrentStreams: 2,
+    })
+    server = shared
+    const create = () => fcmAdapter(shared, { maxConnections: 2 })
+    const leases = [1, 2].map(() => leaseAdapter("fcm", fcmConfig, create))
+    const targets = Array.from({ length: 10 }, (_, i) => fcm(`device-${i}`))
+
+    const results = await Promise.all(
+      leases.map(({ adapter }) =>
+        createClient({ fcm: adapter }).send(targets, {}),
+      ),
+    )
+    for (const lease of leases) await lease.release()
+
+    expect(leases[0]?.adapter).toBe(leases[1]?.adapter)
+    expect(results.flat().map((result) => result.status)).toEqual(
+      Array(20).fill("sent"),
+    )
+    expect(maxOpen).toBeLessThanOrEqual(2 * 2)
   })
 })

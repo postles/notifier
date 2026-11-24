@@ -2,6 +2,14 @@ import http2 from "node:http2"
 import { setTimeout as delay } from "node:timers/promises"
 
 import { TransportError } from "./errors"
+import {
+  aborted,
+  closedError,
+  connectionFailed,
+  isOutOfStreams,
+  streamError,
+  transportError,
+} from "./http2-errors"
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 export const DEFAULT_MAX_CONNECTIONS = 4
@@ -10,20 +18,16 @@ export const DEFAULT_PING_TIMEOUT_MS = 5_000
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000
 export const DEFAULT_MAX_STREAMS_PER_CONNECTION = 2 ** 29
 export const DEFAULT_CLOSE_TIMEOUT_MS = 10_000
+export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000
 const DEFAULT_MAX_CONCURRENT_STREAMS = 100
-
-const REFUSED_STREAM = http2.constants.NGHTTP2_REFUSED_STREAM
-
-const CONNECTION_FAILED =
-  /^(ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ETIMEDOUT)$/
-const RESET =
-  /^(ECONNRESET|EPIPE|ERR_HTTP2_(STREAM_ERROR|STREAM_CANCEL|SESSION_ERROR))$/
 
 export interface Http2ClientOptions {
   /** TLS and HTTP/2 settings passed to `http2.connect`, e.g. `ca` for a test server. */
   connect?: http2.SecureClientSessionOptions
   /** Limit for the whole request, including the wait for a free stream. */
   timeoutMs?: number
+  /** Time for a new session to receive the server's SETTINGS. */
+  connectTimeoutMs?: number
   maxConnections?: number
   pingIntervalMs?: number
   pingTimeoutMs?: number
@@ -74,6 +78,7 @@ interface Connection {
   error?: Error
   idle?: NodeJS.Timeout
   ping: NodeJS.Timeout
+  handshake: NodeJS.Timeout
 }
 
 export class Http2Client {
@@ -88,6 +93,7 @@ export class Http2Client {
     this.options = {
       connect: options.connect ?? {},
       timeoutMs: options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      connectTimeoutMs: options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS,
       maxConnections: options.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
       pingIntervalMs: options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS,
       pingTimeoutMs: options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS,
@@ -217,9 +223,13 @@ export class Http2Client {
   }
 
   private connect(origin: Origin): void {
-    const { connect, pingIntervalMs } = this.options
+    const { connect, pingIntervalMs, connectTimeoutMs } = this.options
     const session = http2.connect(origin.name, connect)
     const ping = setInterval(() => this.ping(connection), pingIntervalMs)
+    const handshake = setTimeout(() => {
+      connection.error ??= new Error("HTTP/2 connect timed out")
+      session.destroy()
+    }, connectTimeoutMs)
     const connection: Connection = {
       origin,
       session,
@@ -228,10 +238,12 @@ export class Http2Client {
       opened: 0,
       lastStreamId: Infinity,
       ping: ping.unref(),
+      handshake: handshake.unref(),
     }
     origin.connections.push(connection)
 
     session.on("remoteSettings", () => {
+      clearTimeout(handshake)
       if (!connection.connected) this.emit(connection, "connect")
       connection.connected = true
       this.drain(origin)
@@ -247,9 +259,8 @@ export class Http2Client {
       this.forget(connection)
       this.emit(connection, "close")
       if (connection.connected) return this.drain(origin)
-      const { error: cause } = connection
-      const message = cause?.message ?? "HTTP/2 connection failed"
-      const error = transportError("connection_failed", message, cause)
+      if (origin.connections.some(isUsable)) return
+      const error = connectionFailed(connection.error)
       for (const waiter of origin.waiting.splice(0)) waiter.reject(error)
     })
   }
@@ -281,7 +292,8 @@ export class Http2Client {
         this.release(connection)
         if (signal.aborted) return reject(aborted(signal.reason, stream))
         if (!response || !ended) {
-          return reject(this.streamError(connection, stream, failure))
+          if (isOutOfStreams(failure)) this.rotate(connection)
+          return reject(streamError(stream, failure, connection.lastStreamId))
         }
         const status = Number(response[":status"])
         const text = Buffer.concat(chunks).toString("utf8")
@@ -331,32 +343,13 @@ export class Http2Client {
   private forget(connection: Connection): void {
     clearInterval(connection.ping)
     clearTimeout(connection.idle)
+    clearTimeout(connection.handshake)
     const { origin } = connection
     const index = origin.connections.indexOf(connection)
     if (index !== -1) origin.connections.splice(index, 1)
     if (origin.connections.length === 0 && origin.waiting.length === 0) {
       this.origins.delete(origin.name)
     }
-  }
-
-  private streamError(
-    connection: Connection,
-    stream: http2.ClientHttp2Stream,
-    failure: Error | undefined,
-  ): Error {
-    const code = (failure as NodeJS.ErrnoException | undefined)?.code ?? ""
-    const outOfStreams = code === "ERR_HTTP2_OUT_OF_STREAMS"
-    if (outOfStreams) this.rotate(connection)
-    const aboveGoaway = (stream.id ?? Infinity) > connection.lastStreamId
-    if (outOfStreams || aboveGoaway || stream.rstCode === REFUSED_STREAM) {
-      return transportError("refused_stream", "HTTP/2 stream refused", failure)
-    }
-    if (failure && !CONNECTION_FAILED.test(code) && !RESET.test(code)) {
-      return failure
-    }
-    const reason = CONNECTION_FAILED.test(code) ? "connection_failed" : "reset"
-    const message = failure?.message ?? `HTTP/2 stream reset ${stream.rstCode}`
-    return transportError(reason, message, failure, stream.id !== undefined)
   }
 
   private emit(connection: Connection, type: Http2EventType, code?: number) {
@@ -366,24 +359,4 @@ export class Http2Client {
 
 function isUsable({ session }: Connection): boolean {
   return !session.closed && !session.destroyed
-}
-
-function aborted(reason: unknown, stream: http2.ClientHttp2Stream): unknown {
-  if (!(reason instanceof TransportError) || stream.id === undefined) {
-    return reason
-  }
-  return transportError("timeout", reason.message, reason, true)
-}
-
-function transportError(
-  reason: TransportError["reason"],
-  message: string,
-  cause?: unknown,
-  written = false,
-): TransportError {
-  return new TransportError(reason, message, { cause, written })
-}
-
-function closedError(): TransportError {
-  return transportError("refused_stream", "HTTP/2 client is closed")
 }

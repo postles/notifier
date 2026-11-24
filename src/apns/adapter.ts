@@ -87,7 +87,8 @@ export function createApnsAdapter(
       })
     },
 
-    close: () => connection.release(),
+    close: (closeOptions) => connection.release(closeOptions),
+    stats: () => http.stats(),
   }
 }
 

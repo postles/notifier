@@ -16,6 +16,7 @@ import {
   type FcmReason,
   type FcmTarget,
 } from "./fcm/types"
+import { type Http2Event } from "./http2"
 import {
   type WebConfig,
   type WebOverrides,
@@ -47,7 +48,12 @@ export interface PushMessage {
 }
 
 export type SendStatus =
-  "sent" | "invalid_token" | "retryable" | "rejected" | "auth_error"
+  | "sent"
+  | "invalid_token"
+  | "retryable"
+  | "uncertain"
+  | "rejected"
+  | "auth_error"
 
 export type TransportReason =
   "refused_stream" | "reset" | "timeout" | "connection_failed"
@@ -62,12 +68,16 @@ export type SendReason =
   | TransportReason
   | ClientReason
 
-export interface SendResult {
+export interface DeliveryResult {
   status: SendStatus
   reason?: SendReason
   retryAfterSeconds?: number
   id?: string
   target: PushTarget
+}
+
+export interface SendResult extends DeliveryResult {
+  durationMs: number
 }
 
 export interface PlatformConfigs {
@@ -83,10 +93,25 @@ export interface PushHooks {
     message: PushMessage
   }) => void | Promise<void>
   onResult?: (result: SendResult) => void | Promise<void>
+  onConnection?: (event: ConnectionEvent) => void
 }
+
+export type ConnectionEvent = Http2Event
 
 export interface PushClientConfig extends Partial<PlatformConfigs> {
   hooks?: PushHooks
+}
+
+export interface OriginStats {
+  sessions: number
+  /** Requests in flight. */
+  streams: number
+  /** Requests waiting for a free stream or a session to open. */
+  waiting: number
+}
+
+export interface CloseOptions {
+  timeoutMs?: number
 }
 
 export interface SendOptions {
@@ -105,5 +130,6 @@ export interface PushClient {
     message: PushMessage,
     options?: SendOptions,
   ): AsyncIterable<SendResult>
-  close(): Promise<void>
+  stats(): Record<string, OriginStats>
+  close(options?: CloseOptions): Promise<void>
 }

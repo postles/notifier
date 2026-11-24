@@ -1,14 +1,14 @@
 import { type Adapter } from "./adapter"
 import { createClient } from "./client"
 import {
+  type DeliveryResult,
   type PushClient,
   type PushHooks,
   type PushMessage,
   type PushTarget,
-  type SendResult,
 } from "./types"
 
-export type ScriptedResult = Omit<SendResult, "target">
+export type ScriptedResult = Omit<DeliveryResult, "target">
 
 export type TargetMatcher = string | ((target: PushTarget) => boolean)
 
@@ -40,7 +40,7 @@ export function createTestClient(
 
   const client = createClient(
     { apns: adapter, fcm: adapter, web: adapter, adm: adapter },
-    options.hooks,
+    { hooks: options.hooks },
   )
 
   return {
