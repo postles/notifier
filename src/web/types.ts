@@ -1,4 +1,5 @@
 import { type RawPayload } from "../types"
+import { type WEB_STATUS } from "./statuses"
 
 export interface WebPushSubscription {
   endpoint: string
@@ -19,19 +20,14 @@ export interface WebOverrides {
   image?: string
   url?: string
   urgency?: "very-low" | "low" | "normal" | "high"
+  /** Defaults to the message's `collapseKey`; URL-safe base64, at most 32 characters. */
   topic?: string
+  /** Sends Safari's Declarative Web Push format, which needs `title` and `url`. */
+  declarative?: boolean
   raw?: RawPayload
 }
 
-export type WebReason =
-  | "BadRequest"
-  | "Unauthorized"
-  | "Forbidden"
-  | "NotFound"
-  | "Gone"
-  | "PayloadTooLarge"
-  | "TooManyRequests"
-  | "ServerError"
+export type WebReason = keyof typeof WEB_STATUS
 
 export interface WebConfig {
   vapid: {

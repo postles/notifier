@@ -4,8 +4,6 @@ Typed push notifications for APNs, FCM HTTP v1, Web Push and Amazon ADM. It talk
 
 Requires Node 24 or later.
 
-> APNs and FCM are supported. The Web Push and ADM adapters are not built yet; until they land, those targets resolve as `rejected` with reason `not_configured`.
-
 ## Usage
 
 ```ts
@@ -88,6 +86,17 @@ To send one real push to a sandbox device, set `APNS_TEAM_ID`, `APNS_KEY_ID`, `A
 - **Delivery**: `fcm.delivery: "data-only"` sends no notification block and moves `title`, `body`, `badge`, `sound`, `category`, `fcm.channelId` and `fcm.tag` into `data`, for apps that draw their own notification. `fcm.webpush` and `fcm.apns` are sent as is.
 
 To send one real push, set `FCM_SERVICE_ACCOUNT_FILE` to the service account JSON file, then run `pnpm example:fcm --token <device token>`. `pnpm bench:fcm` sends 10,000 pushes to a local HTTP/2 server and prints the throughput.
+
+## Web Push
+
+- **Credentials**: `vapid: { subject, publicKey, privateKey }` with base64url keys, the format `web-push` uses, so existing VAPID keys work unchanged. `subject` is a `mailto:` or `https:` URL. A malformed or mismatched key throws `CredentialError` when the client is created.
+- **Encryption**: each push is encrypted for its subscription with `aes128gcm` (RFC 8291) using a fresh sender key, and signed with a VAPID JWT (RFC 8292) that is cached per push service origin for 11 hours. A subscription with a malformed endpoint or keys resolves `invalid_token` without a request.
+- **Connections**: push services live on many hosts, so Web Push uses keep-alive HTTPS/1.1 with up to `maxConnections` sockets per host (default 100). `onConnection` events are not emitted, and `stats()` reports every push service together under `web`.
+- **Headers**: `ttlSeconds` sets `TTL` (default 28 days), `web.urgency` or else `priority` sets `Urgency`, and `web.topic` or else `collapseKey` sets `Topic`, which must be URL-safe base64 of at most 32 characters or the send throws `RangeError`.
+- **Payload**: a JSON object with `title`, `body`, `badge`, `sound`, `web.icon`, `web.image`, `web.url` and `data`, with `web.raw` deep-merged over it so it can match what your service worker already reads. `web.declarative: true` sends Safari's [Declarative Web Push](https://webkit.org/blog/16535/meet-declarative-web-push/) format instead (`web_push: 8030`, `notification.title` and `notification.navigate` from `web.url`, both required) with `Content-Type: application/notification+json`. A body over 4096 bytes after encryption throws `PayloadTooLargeError` before anything is sent.
+- **Results**: any 2xx is `sent`, with the push service's `Location` as `id`. 404 and 410 give `invalid_token`, 413 gives `rejected`, and the rest follow the defaults above.
+
+To send one real push, set `VAPID_SUBJECT`, `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, then run `pnpm example:web --subscription '<PushSubscription JSON>'`.
 
 ## ADM
 

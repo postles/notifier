@@ -53,6 +53,7 @@
     "example:apns": "tsup examples/apns.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/apns.js",
     "bench:fcm": "tsup bench/fcm.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/fcm.js",
     "example:fcm": "tsup examples/fcm.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/fcm.js",
+    "example:web": "tsup examples/web.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/web.js",
     "prepublishOnly": "pnpm build"
   },
   "keywords": [
