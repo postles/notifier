@@ -102,7 +102,7 @@ async function startProxy(target: number) {
   }
 }
 
-function selfSignedCertificate(): { key: string; cert: string } {
+export function selfSignedCertificate(): { key: string; cert: string } {
   const dir = mkdtempSync(join(tmpdir(), "push-cert-"))
   const keyPath = join(dir, "key.pem")
   const certPath = join(dir, "cert.pem")

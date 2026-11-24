@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks"
 
 import { type Adapter, type AdapterFactory } from "./adapter"
+import { createAdmAdapter } from "./adm/adapter"
 import { createApnsAdapter } from "./apns/adapter"
 import { TransportError } from "./errors"
 import { createFcmAdapter } from "./fcm/adapter"
@@ -26,6 +27,7 @@ export const DEFAULT_CONCURRENCY = 100
 const factories: { [P in Platform]?: AdapterFactory<P> } = {
   apns: createApnsAdapter,
   fcm: createFcmAdapter,
+  adm: createAdmAdapter,
 }
 
 const PLATFORMS = Object.keys(factories) as Platform[]
