@@ -95,6 +95,7 @@ To send one real push, set `FCM_SERVICE_ACCOUNT_FILE` to the service account JSO
 - **Connections**: Amazon does not offer HTTP/2, so ADM uses keep-alive HTTPS/1.1 with up to `maxConnections` sockets (default 100), one request each. `onConnection` events are not emitted for ADM. The access token is cached until 5 minutes before it expires, concurrent sends share one refresh, and a `401` refreshes it once and sends again.
 - **Payload**: ADM only accepts strings in `data`, so `title`, `body`, `badge`, `sound`, `category`, `threadId` and `data` are all sent as string values in `data`, with anything that is not a string sent as `JSON.stringify(value)`. `data` over 6144 bytes throws `PayloadTooLargeError` before anything is sent.
 - **Fields**: `collapseKey` (or `adm.consolidationKey`) sets `consolidationKey`, `ttlSeconds` sets `expiresAfter`, kept between 60 seconds and 31 days, and `priority` is sent as is. `id` holds the `x-amzn-RequestId` of a sent push.
+- **Results**: `Unregistered` and `InvalidRegistrationId` give `invalid_token`, and HTTP 429, 500, 502, 503 and 504 give `retryable` with any `Retry-After`, since Amazon asks senders to retry its server errors.
 
 ## Testing your code
 
