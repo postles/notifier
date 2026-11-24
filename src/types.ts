@@ -117,8 +117,7 @@ export interface AdmissionLimits {
 }
 
 export interface PushClientConfig
-  extends Partial<PlatformConfigs>,
-    AdmissionLimits {
+  extends Partial<PlatformConfigs>, AdmissionLimits {
   hooks?: PushHooks
   retry?: RetryOptions
 }

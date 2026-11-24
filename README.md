@@ -57,7 +57,7 @@ Each result has a `status`:
 - `sent`: accepted by the push service; `id` holds its message id when it returns one.
 - `invalid_token`: the device or subscription is gone; stop sending to it.
 - `retryable`: the push was provably not delivered, so sending it again is safe: a refused stream, a failed connection, a full queue (`queue_full`), HTTP 429 or 503, or a service-side retry reason. `retryAfterSeconds` is set when the service gave one, either as seconds or as an HTTP date.
-- `uncertain`: the request reached the service but no answer came back (a timeout or a reset after the write), so the push may have arrived. Retrying it can show the notification twice; retry only when a duplicate is better than a missed push.
+- `uncertain`: the request reached the service but no clear answer came back (a timeout or a reset after the write, or a server error other than 503 such as a 502 from a proxy or FCM `INTERNAL`), so the push may have arrived. Retrying it can show the notification twice; retry only when a duplicate is better than a missed push.
 - `rejected`: the message or request was wrong, or the platform is not configured.
 - `auth_error`: the credentials were refused.
 
@@ -84,7 +84,7 @@ const push = createPushClient({
 - **`rateLimit: { perSecond }`** spreads sends evenly, for example to stay under an FCM project quota.
 - **`retry`** is off by default. It resends `retryable` results up to `attempts` sends in all, waiting a random time up to `baseDelayMs` doubled per attempt and capped at `maxDelayMs`, or the service's `Retry-After` when that is longer. No new attempt starts after `deadlineMs`. `uncertain` results are only retried with `retryUncertain: true`.
 
-These limits belong to the shared connection, so clients with the same credentials share them too: the client that opens the connection sets them, and later clients with the same credentials use those, whatever they pass.
+These limits belong to the shared connection, so clients with the same credentials share them too: the client that opens the connection sets them, and later clients with the same credentials use those, whatever they pass. The same goes for the `onConnection` hook: only the opening client's hook receives connection events, and it keeps receiving them until the shared connection closes.
 
 ## APNs
 

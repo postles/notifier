@@ -55,7 +55,8 @@ export function statusFromHttp(
   const status = statusByHttp[httpStatus]
   if (status) return status
   if (httpStatus === 401 || httpStatus === 403) return "auth_error"
-  if (httpStatus === 429 || httpStatus >= 500) return "retryable"
+  if (httpStatus === 429 || httpStatus === 503) return "retryable"
+  if (httpStatus >= 500) return "uncertain"
   return "rejected"
 }
 

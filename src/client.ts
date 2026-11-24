@@ -99,7 +99,7 @@ export function createClient(
     if (adapter) {
       if (onRequest) await observe(() => onRequest({ target, message }))
       result = retry
-        ? await deliver(adapter, target, message, retry, signal)
+        ? await deliver(adapter, target, message, retry, () => closed, signal)
         : await sendOnce(adapter, target, message, signal)
     } else {
       const reason = "not_configured"
@@ -234,6 +234,7 @@ async function deliver(
   target: PushTarget,
   message: PushMessage,
   retry: RetryOptions,
+  isClosed: () => boolean,
   signal?: AbortSignal,
 ): Promise<SendResult> {
   const started = performance.now()
@@ -242,7 +243,7 @@ async function deliver(
     const elapsed = performance.now() - started
     const wait = backoff(result, attempts, retry)
     const deadlineMs = retry.deadlineMs ?? Infinity
-    if (wait === undefined || elapsed + wait > deadlineMs) {
+    if (wait === undefined || isClosed() || elapsed + wait > deadlineMs) {
       return { ...result, attempts, durationMs: elapsed }
     }
     await delay(wait, undefined, { signal })

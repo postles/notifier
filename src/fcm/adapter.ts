@@ -1,8 +1,4 @@
-import {
-  type Adapter,
-  type AdapterOptions,
-  connectionStats,
-} from "../adapter"
+import { type Adapter, type AdapterOptions, connectionStats } from "../adapter"
 import { CredentialError, TransportError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
@@ -102,7 +98,10 @@ export function createFcmAdapter(
         if (error instanceof CredentialError) {
           return { status: "auth_error", target }
         }
-        throw error
+        if (!(error instanceof TransportError)) throw error
+        const { reason, message, retryAfterSeconds } = error
+        const options = { cause: error, written: false, retryAfterSeconds }
+        throw new TransportError(reason, message, options)
       }
 
       const response = await http.request(url, {

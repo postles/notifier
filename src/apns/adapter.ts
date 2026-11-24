@@ -1,8 +1,4 @@
-import {
-  type Adapter,
-  type AdapterOptions,
-  connectionStats,
-} from "../adapter"
+import { type Adapter, type AdapterOptions, connectionStats } from "../adapter"
 import { CredentialError } from "../errors"
 import { Http2Client } from "../http2"
 import { readPrivateKey, signJwt } from "../jwt"
