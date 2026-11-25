@@ -1,15 +1,15 @@
 import https from "node:https"
 import { setTimeout as delay } from "node:timers/promises"
 
-import { type AdapterOptions } from "../adapter"
+import { type AdapterOptions } from "./adapter"
 import {
   DEFAULT_CLOSE_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   type Http2Request,
   type Http2Response,
-} from "../http2"
-import { closedError, transportError } from "../http2-errors"
-import { type OriginStats } from "../types"
+} from "./http2"
+import { closedError, transportError } from "./http2-errors"
+import { type OriginStats } from "./types"
 
 export const DEFAULT_MAX_SOCKETS = 100
 
