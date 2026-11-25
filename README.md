@@ -163,7 +163,7 @@ What the numbers show:
 
 - **A 10,000-token APNs batch fails with the old library** (5,000 works). It opens a stream for every token at once on one connection; the server refuses streams beyond its 1,000 limit and, after 100 refusals, closes the connection (Node's default; Apple does not document its own limit). Every push in the batch comes back as an error. At 100,000 tokens it also needs 1.5 GB and 8 minutes to fail.
 - **The old library opens a new HTTP/2 connection for every FCM `send()` call**, because it builds a new Firebase app each time. With 50 callers that is 5,000 connections and a third of the throughput. It does not ask for a new OAuth token each time: Google's auth library reuses the token, so the fake server saw 2 token requests.
-- **A GOAWAY from FCM crashes the old library's process**: `firebase-admin` rejects a promise nobody handles. On APNs it fails the whole batch.
+- **A GOAWAY from FCM crashes the old library's process**: `firebase-admin` rejects a promise nobody handles. On APNs its batch had already failed for the stream limit above.
 - **Results.** `@postles/push` returned the right status for every push in the error scenarios and resent nothing. When every connection gets GOAWAY at once, pushes that were refused twice come back `retryable` rather than lost.
 - **Footprint.** One package and 0.5 MB against 188 packages and 56 MB; importing it takes 22 ms against 183 ms.
 

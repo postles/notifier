@@ -63,6 +63,9 @@ async function answer(
   platform: BenchPlatform,
   request: ReceivedRequest,
 ): Promise<JsonReply> {
+  for (const server of Object.values(servers)) {
+    if (server) server.received.length = 0
+  }
   await delay(behavior.delayMs)
   if (request.path.endsWith("/token")) {
     tokenRequests++

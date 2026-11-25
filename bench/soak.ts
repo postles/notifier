@@ -96,7 +96,8 @@ async function calibrate(): Promise<number> {
   return max
 }
 
-const steady = Number(values.rate) || Math.floor((await calibrate()) / 10)
+const maxRate = await calibrate()
+const steady = Number(values.rate) || Math.floor(maxRate / 10)
 console.log(
   `Soaking ${minutes} min at ${steady}/s, ` +
     `${steady * 10}/s for ${burstMs / 1000}s every ${burstEveryMs / 60_000} min`,
