@@ -29,6 +29,7 @@ export interface ReceivedRequest {
   path: string
   headers: IncomingHttpHeaders
   body: string
+  bytes: Buffer
 }
 
 export interface JsonReply {
@@ -65,10 +66,12 @@ export async function serveJson(
       const chunks: Buffer[] = []
       stream.on("data", (chunk: Buffer) => chunks.push(chunk))
       stream.on("end", async () => {
+        const bytes = Buffer.concat(chunks)
         const request = {
           path: String(headers[":path"]),
           headers,
-          body: Buffer.concat(chunks).toString("utf8"),
+          body: bytes.toString("utf8"),
+          bytes,
         }
         received.push(request)
         const reply = await handle(request)
@@ -100,10 +103,12 @@ export async function serveHttpsJson(
     const chunks: Buffer[] = []
     req.on("data", (chunk: Buffer) => chunks.push(chunk))
     req.on("end", async () => {
+      const bytes = Buffer.concat(chunks)
       const request = {
         path: req.url ?? "",
         headers: req.headers,
-        body: Buffer.concat(chunks).toString("utf8"),
+        body: bytes.toString("utf8"),
+        bytes,
       }
       received.push(request)
       const reply = await handle(request)

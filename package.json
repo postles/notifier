@@ -56,6 +56,7 @@
     "bench:soak": "pnpm bench:build && node --expose-gc .build/bench/soak.js",
     "example:apns": "tsup examples/apns.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/apns.js",
     "example:fcm": "tsup examples/fcm.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/fcm.js",
+    "example:web": "tsup examples/web.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/web.js",
     "prepublishOnly": "pnpm build"
   },
   "keywords": [
