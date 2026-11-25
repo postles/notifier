@@ -41,17 +41,18 @@ await push.close({ timeoutMs: 10_000 })
 
 ## API
 
-- **Targets** can be plain token strings, Web Push subscriptions or explicit target objects. `detectPlatform(token)` returns the service selected for a string.
+**Targets** can be plain token strings, Web Push subscriptions or explicit target objects. `detectPlatform(token)` returns the service selected for a string.
 
-  | Input            | Service  |
-  | ---------------- | -------- |
-  | Hex-only string  | APNs     |
-  | amzn1.adm prefix | ADM      |
-  | Other string     | FCM      |
-  | endpoint object  | Web Push |
-  | platform object  | As named |
+| Input            | Service  |
+| ---------------- | -------- |
+| Hex-only string  | APNs     |
+| amzn1.adm prefix | ADM      |
+| Other string     | FCM      |
+| endpoint object  | Web Push |
+| platform object  | As named |
 
-  Hex tokens can be any length or letter case; the ADM prefix also ignores case. An empty string returns `invalid_token` without a request. Use `apns(token, { pushType: "voip" })` for VoIP or Live Activity tokens, `apns(token, { topic })` to choose a topic, or `apns`, `fcm`, `web` and `adm` to force a service.
+Hex tokens can be any length or letter case; the ADM prefix also ignores case. An empty string returns `invalid_token` without a request. Use `apns(token, { pushType: "voip" })` for VoIP or Live Activity tokens, `apns(token, { topic })` to choose a topic, or `apns`, `fcm`, `web` and `adm` to force a service.
+
 - **`send(targets, message, { concurrency, signal })`** resolves with one result per target, in input order. Aborting the signal rejects the call, and so does an unexpected error from a send; either way no further targets are sent.
 - **`sendStream(targets, message, { concurrency, signal })`** takes any iterable or async iterable of targets and yields results as they complete. It only pulls the next target while fewer than `concurrency` (default 100) sends are in flight. `concurrency` must be a whole number of at least 1.
 - **`close({ timeoutMs })`** stops new sends and releases connections. Clients created with identical credentials share connections, so a provider per project does not open one connection each. The last client to close a shared connection drains it: sends still waiting resolve `retryable`, sends still in flight after `timeoutMs` (default 10 seconds) resolve `uncertain`, and none of them throws. A client that shares its connection with another client only lets go of it.
