@@ -51,7 +51,7 @@ await push.close({ timeoutMs: 10_000 })
 | endpoint object  | Web Push |
 | platform object  | As named |
 
-Hex tokens can be any length or letter case; the ADM prefix also ignores case. An empty string returns `invalid_token` without a request. Use `apns(token, { pushType: "voip" })` for VoIP or Live Activity tokens, `apns(token, { topic })` to choose a topic, or `apns`, `fcm`, `web` and `adm` to force a service.
+Hex tokens can be any length or letter case; the ADM prefix also ignores case. An empty string returns `invalid_token` without a request. Use `apns(token, { pushType: "voip" })` for VoIP tokens, `apns(token, { pushType: "liveactivity" })` for Live Activity tokens, `apns(token, { topic })` to choose a topic, or `apns`, `fcm`, `web` and `adm` to force a service.
 
 - **`send(targets, message, { concurrency, signal })`** resolves with one result per target, in input order. Aborting the signal rejects the call, and so does an unexpected error from a send; either way no further targets are sent.
 - **`sendStream(targets, message, { concurrency, signal })`** takes any iterable or async iterable of targets and yields results as they complete. It only pulls the next target while fewer than `concurrency` (default 100) sends are in flight. `concurrency` must be a whole number of at least 1.
