@@ -17,10 +17,18 @@ export interface FakeHttp2Server {
   sessionCount(): number
   /** Drops everything clients send on their open connections; needs `proxy`. */
   silence(): void
+  /** Sends GOAWAY on every open session and lets their streams finish. */
+  goaway(): void
   close(): Promise<void>
 }
 
-export interface FakeHttp2ServerOptions {
+export interface ListenOptions {
+  host?: string
+  port?: number
+  tls?: { key: string; cert: string }
+}
+
+export interface FakeHttp2ServerOptions extends ListenOptions {
   /** Routes clients through a TCP proxy so `silence()` can drop their bytes. */
   proxy?: boolean
 }
@@ -30,7 +38,8 @@ export async function startFakeHttp2Server(
   settings?: http2.Settings,
   options: FakeHttp2ServerOptions = {},
 ): Promise<FakeHttp2Server> {
-  const { key, cert } = selfSignedCertificate()
+  const { host = "127.0.0.1", port: listenPort = 0 } = options
+  const { key, cert } = options.tls ?? selfSignedCertificate()
   const server = http2.createSecureServer({ key, cert, settings })
   const sessions = new Set<http2.ServerHttp2Session>()
   let count = 0
@@ -46,17 +55,20 @@ export async function startFakeHttp2Server(
     handler(stream, headers)
   })
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  await new Promise<void>((resolve) => server.listen(listenPort, host, resolve))
   const { port } = server.address() as AddressInfo
   const proxy = options.proxy ? await startProxy(port) : undefined
 
   return {
-    origin: `https://127.0.0.1:${proxy?.port ?? port}`,
+    origin: `https://${host}:${proxy?.port ?? port}`,
     ca: cert,
     sessionCount: () => count,
     silence: () => {
       if (!proxy) throw new Error("silence() needs the proxy option")
       proxy.silence()
+    },
+    goaway: () => {
+      for (const session of sessions) session.close()
     },
     close: async () => {
       await proxy?.close()
@@ -102,7 +114,10 @@ async function startProxy(target: number) {
   }
 }
 
-export function selfSignedCertificate(): { key: string; cert: string } {
+export function selfSignedCertificate(altNames = ["IP:127.0.0.1"]): {
+  key: string
+  cert: string
+} {
   const dir = mkdtempSync(join(tmpdir(), "push-cert-"))
   const keyPath = join(dir, "key.pem")
   const certPath = join(dir, "cert.pem")
@@ -122,7 +137,7 @@ export function selfSignedCertificate(): { key: string; cert: string } {
         "-subj",
         "/CN=localhost",
         "-addext",
-        "subjectAltName=IP:127.0.0.1",
+        `subjectAltName=${altNames.join(",")}`,
         "-keyout",
         keyPath,
         "-out",

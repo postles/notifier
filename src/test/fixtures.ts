@@ -1,10 +1,16 @@
 import { generateKeyPairSync, type KeyObject } from "node:crypto"
-import { type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http2"
+import {
+  type IncomingHttpHeaders,
+  type OutgoingHttpHeaders,
+  type Settings,
+} from "node:http2"
 import https from "node:https"
 import { type AddressInfo } from "node:net"
 
 import {
   type FakeHttp2Server,
+  type FakeHttp2ServerOptions,
+  type ListenOptions,
   selfSignedCertificate,
   startFakeHttp2Server,
 } from "./http2-server"
@@ -45,26 +51,35 @@ export const testKeys = {
   rsa: testKey(generateKeyPairSync("rsa", { modulusLength: 2048 })),
 }
 
+export interface JsonServerOptions extends FakeHttp2ServerOptions {
+  settings?: Settings
+}
+
 export async function serveJson(
   handle: (request: ReceivedRequest) => JsonReply | Promise<JsonReply>,
+  { settings, ...options }: JsonServerOptions = {},
 ): Promise<JsonServer> {
   const received: ReceivedRequest[] = []
-  const server = await startFakeHttp2Server((stream, headers) => {
-    const chunks: Buffer[] = []
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk))
-    stream.on("end", async () => {
-      const request = {
-        path: String(headers[":path"]),
-        headers,
-        body: Buffer.concat(chunks).toString("utf8"),
-      }
-      received.push(request)
-      const reply = await handle(request)
-      if (stream.destroyed) return
-      stream.respond({ ":status": reply.status, ...reply.headers })
-      stream.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
-    })
-  })
+  const server = await startFakeHttp2Server(
+    (stream, headers) => {
+      const chunks: Buffer[] = []
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk))
+      stream.on("end", async () => {
+        const request = {
+          path: String(headers[":path"]),
+          headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }
+        received.push(request)
+        const reply = await handle(request)
+        if (stream.destroyed) return
+        stream.respond({ ":status": reply.status, ...reply.headers })
+        stream.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
+      })
+    },
+    settings,
+    options,
+  )
   return { ...server, received }
 }
 
@@ -77,8 +92,9 @@ export interface HttpsJsonServer {
 
 export async function serveHttpsJson(
   handle: (request: ReceivedRequest) => JsonReply | Promise<JsonReply>,
+  { host = "127.0.0.1", port: listenPort = 0, tls }: ListenOptions = {},
 ): Promise<HttpsJsonServer> {
-  const { key, cert } = selfSignedCertificate()
+  const { key, cert } = tls ?? selfSignedCertificate()
   const received: ReceivedRequest[] = []
   const server = https.createServer({ key, cert }, (req, res) => {
     const chunks: Buffer[] = []
@@ -95,10 +111,10 @@ export async function serveHttpsJson(
       res.end(reply.body === undefined ? "" : JSON.stringify(reply.body))
     })
   })
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  await new Promise<void>((resolve) => server.listen(listenPort, host, resolve))
   const { port } = server.address() as AddressInfo
   return {
-    origin: `https://127.0.0.1:${port}`,
+    origin: `https://${host}:${port}`,
     ca: cert,
     received,
     close: () =>
