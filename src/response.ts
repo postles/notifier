@@ -65,7 +65,7 @@ export function toSendResult<R extends SendReason>(
   options: ResultOptions<R>,
 ): DeliveryResult {
   const { target, id, reason } = options
-  if (response.status === 200)
+  if (response.status >= 200 && response.status < 300)
     return { status: "sent", ...(id && { id }), target }
 
   const status = reason

@@ -23,12 +23,14 @@ import {
   type SendOptions,
   type SendResult,
 } from "./types"
+import { createWebAdapter } from "./web/adapter"
 
 export const DEFAULT_CONCURRENCY = 100
 
 const factories: { [P in Platform]?: AdapterFactory<P> } = {
   apns: createApnsAdapter,
   fcm: createFcmAdapter,
+  web: createWebAdapter,
   adm: createAdmAdapter,
 }
 
