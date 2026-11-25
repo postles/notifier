@@ -7,6 +7,7 @@ import { TransportError } from "./errors"
 import { createFcmAdapter } from "./fcm/adapter"
 import { observe } from "./hooks"
 import { type AdapterLease, leaseAdapter } from "./pool"
+import { resolveTarget } from "./targets"
 import {
   type CloseOptions,
   type ConnectionEvent,
@@ -16,6 +17,7 @@ import {
   type PushClient,
   type PushClientConfig,
   type PushHooks,
+  type PushInput,
   type PushMessage,
   type PushTarget,
   type SendOptions,
@@ -85,11 +87,21 @@ export function createClient(
   }
 
   const sendOne = async (
-    target: PushTarget,
+    input: PushInput,
     message: PushMessage,
     signal?: AbortSignal,
   ): Promise<SendResult> => {
     signal?.throwIfAborted()
+    const target = resolveTarget(input)
+    if (input === "") {
+      const result: SendResult = {
+        status: "invalid_token",
+        target,
+        durationMs: 0,
+      }
+      if (onResult) await observe(() => onResult(result))
+      return result
+    }
     const adapter = adapters[target.platform]
     let result: SendResult
     if (adapter) {
@@ -106,7 +118,7 @@ export function createClient(
   }
 
   const sendAll = (
-    targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
+    targets: AsyncIterable<PushInput> | Iterable<PushInput>,
     message: PushMessage,
     { signal, concurrency = DEFAULT_CONCURRENCY }: SendOptions,
   ) => {
@@ -114,9 +126,7 @@ export function createClient(
     if (!Number.isInteger(concurrency) || concurrency < 1) {
       throw new RangeError("concurrency must be an integer of at least 1")
     }
-    return run(targets, concurrency, (target) =>
-      sendOne(target, message, signal),
-    )
+    return run(targets, concurrency, (input) => sendOne(input, message, signal))
   }
 
   return {
@@ -150,25 +160,25 @@ export function createClient(
 }
 
 async function* run(
-  targets: AsyncIterable<PushTarget> | Iterable<PushTarget>,
+  targets: AsyncIterable<PushInput> | Iterable<PushInput>,
   concurrency: number,
-  send: (target: PushTarget) => Promise<SendResult>,
+  send: (input: PushInput) => Promise<SendResult>,
 ): AsyncGenerator<[number, SendResult]> {
   const source = (async function* () {
     yield* targets
   })()
   const completed: Array<[number, SendResult]> = []
-  let pull: Promise<IteratorResult<PushTarget, void>> | undefined
+  let pull: Promise<IteratorResult<PushInput, void>> | undefined
   let failure: { error: unknown } | undefined
   let wake = () => {}
   let inFlight = 0
   let pulled = 0
   let exhausted = false
 
-  const start = (target: PushTarget) => {
+  const start = (input: PushInput) => {
     const index = pulled++
     inFlight++
-    send(target)
+    send(input)
       .then(
         (result) => {
           completed.push([index, result])

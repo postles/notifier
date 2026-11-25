@@ -8,6 +8,7 @@ import { observe } from "./hooks"
 import { leaseAdapter } from "./pool"
 import { apns, fcm, web } from "./targets"
 import { serveJson, testKeys } from "./test/fixtures"
+import { createTestClient } from "./testing"
 import {
   type FakeHttp2Server,
   type StreamHandler,
@@ -65,6 +66,102 @@ const throwing = (error: Error): Adapter => ({
 })
 
 describe("createPushClient", () => {
+  it("accepts a raw Web Push subscription", async () => {
+    const client = createTestClient()
+    const subscription = {
+      endpoint: "https://push.example/1",
+      keys: { p256dh: "p", auth: "a" },
+    }
+
+    const [result] = await client.send([subscription], {})
+
+    expect(result?.target).toEqual(web(subscription))
+    expect(client.sends[0]?.target).toEqual(web(subscription))
+  })
+
+  it("passes an explicit VoIP target through unchanged", async () => {
+    const client = createTestClient()
+    const target = apns("abc123", { pushType: "voip" })
+
+    const [result] = await client.send([target], {})
+
+    expect(result?.target).toBe(target)
+    expect(client.sends[0]?.target).toBe(target)
+  })
+
+  it("returns mixed inputs in order with full target objects", async () => {
+    const client = createTestClient()
+    const explicit = fcm("deadbeef")
+
+    const results = await client.send(["aabb", explicit, "device:token"], {})
+
+    expect(results.map(({ target }) => target)).toEqual([
+      apns("aabb"),
+      explicit,
+      fcm("device:token"),
+    ])
+    expect(
+      results.every(({ target }) => typeof target.platform === "string"),
+    ).toBe(true)
+  })
+
+  it("returns invalid_token for an empty string without sending", async () => {
+    const onResult = vi.fn()
+    const client = createTestClient({ hooks: { onResult } })
+
+    const [result] = await client.send([""], {})
+
+    expect(result).toMatchObject({ status: "invalid_token", target: fcm("") })
+    expect(client.sends).toHaveLength(0)
+    expect(onResult).toHaveBeenCalledWith(result)
+  })
+
+  it("rejects a detected APNs target when APNs is not configured", async () => {
+    const client = createPushClient({})
+
+    const [result] = await client.send(["aabb"], {})
+
+    expect(result).toMatchObject({
+      status: "rejected",
+      reason: "not_configured",
+      target: apns("aabb"),
+    })
+  })
+
+  it("accepts an async iterable of plain tokens in sendStream", async () => {
+    const client = createTestClient()
+    async function* tokens() {
+      yield "aabb"
+      yield "device:token"
+    }
+
+    const results = []
+    for await (const result of client.sendStream(
+      tokens(),
+      {},
+      { concurrency: 1 },
+    )) {
+      results.push(result)
+    }
+
+    expect(results.map(({ target }) => target)).toEqual([
+      apns("aabb"),
+      fcm("device:token"),
+    ])
+  })
+
+  it("passes resolved targets to onRequest", async () => {
+    const onRequest = vi.fn()
+    const client = createTestClient({ hooks: { onRequest } })
+
+    await client.send(["aabb"], { title: "Hi" })
+
+    expect(onRequest).toHaveBeenCalledWith({
+      target: apns("aabb"),
+      message: { title: "Hi" },
+    })
+  })
+
   it("returns one result per target in input order", async () => {
     const client = createClient({ apns: delayed(20), fcm: delayed(0) })
     const targets = [apns("a"), fcm("b"), apns("c"), fcm("d")]
