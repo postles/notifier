@@ -49,9 +49,12 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "bench:apns": "tsup bench/apns.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/apns.js",
+    "bench:build": "tsup bench/server.ts bench/apns.ts bench/fcm.ts bench/soak.ts bench/compare/index.ts bench/compare/run.ts --no-config --format esm --target node24 --out-dir .build/bench --external node-pushnotifications --silent",
+    "bench:apns": "pnpm bench:build && node .build/bench/apns.js",
+    "bench:fcm": "pnpm bench:build && node .build/bench/fcm.js",
+    "bench:compare": "pnpm build && pnpm bench:build && node .build/bench/compare/index.js",
+    "bench:soak": "pnpm bench:build && node --expose-gc .build/bench/soak.js",
     "example:apns": "tsup examples/apns.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/apns.js",
-    "bench:fcm": "tsup bench/fcm.ts --no-config --format esm --out-dir .build/bench --silent && node .build/bench/fcm.js",
     "example:fcm": "tsup examples/fcm.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/fcm.js",
     "example:web": "tsup examples/web.ts --no-config --format esm --out-dir .build/examples --silent && node .build/examples/web.js",
     "prepublishOnly": "pnpm build"
@@ -71,6 +74,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "node-pushnotifications": "^6.0.0",
     "prettier": "^3.4.2",
     "tsup": "^8.3.5",
     "typescript": "^5.8.2",

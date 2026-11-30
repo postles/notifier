@@ -130,6 +130,103 @@ await push.send([apns("bad-token"), apns("good-token")], { title: "Hi" })
 push.sends // every target and message that was sent
 ```
 
+## Performance
+
+```sh
+pnpm bench:compare          # every scenario, about 25 minutes
+pnpm bench:compare --quick  # skips the 100,000-token runs; the Benchmark workflow runs this on every pull request
+```
+
+`pnpm bench:compare` sends the same messages through `@postles/push` and `node-pushnotifications` 6 to fake APNs and FCM servers that answer after 50 ms and allow 1,000 (APNs) and 100 (FCM) streams per connection. Every run is a fresh client process and the servers run in their own process, so CPU and memory are the client's alone. `firebase-admin` only talks to Google's hostnames, so the FCM and mixed scenarios run in a `node:24` Docker container that points those names at the fake servers; without Docker the command runs the APNs half and says the rest was skipped. Node's HTTP/2 server rejects the `:scheme: https:` header `firebase-admin` sends (Google accepts it), so the old library's process rewrites that one header to `https`; nothing else about it is changed.
+
+Results on a 4-vCPU arm64 machine with Node 24 (`pnpm bench:compare`, 2026-11-25). A result is correct when it matches the server's last answer for that token, or is `retryable` when the server never received it. `@postles/push` uses `concurrency: 1000` for the one-send batches and its defaults otherwise.
+
+| Scenario                                         | Library                  | Sends/s | p50 ms | p95 ms | p99 ms | CPU ms per 1,000 | Peak RSS MB | Event loop p99 ms | Connections | OAuth token requests | Retried requests | Results                                                                                                                   |
+| ------------------------------------------------ | ------------------------ | ------: | -----: | -----: | -----: | ---------------: | ----------: | ----------------: | ----------: | -------------------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------- |
+| APNs: 1 push per call, 1 caller                  | node-pushnotifications 6 |      19 |   51.6 |   52.2 |   52.6 |          1,453.9 |          77 |              10.6 |           1 |                  n/a |                0 | sent 200                                                                                                                  |
+| APNs: 1 push per call, 1 caller                  | @postles/push            |      19 |   51.7 |   52.4 |   53.0 |          1,573.9 |          78 |              10.6 |           1 |                  n/a |                0 | sent 200                                                                                                                  |
+| APNs: 1 push per call, 50 callers                | node-pushnotifications 6 |     916 |   53.6 |   56.3 |   68.1 |            250.8 |         146 |              13.8 |           1 |                  n/a |                0 | sent 5,000                                                                                                                |
+| APNs: 1 push per call, 50 callers                | @postles/push            |     911 |   53.2 |   58.4 |   83.6 |            338.3 |         150 |              16.7 |           4 |                  n/a |                0 | sent 5,000                                                                                                                |
+| APNs: 10,000 tokens in one send                  | node-pushnotifications 6 |   4,971 |    n/a |    n/a |    n/a |            255.5 |         311 |             234.6 |           1 |                  n/a |                0 | error 10,000                                                                                                              |
+| APNs: 10,000 tokens in one send                  | @postles/push            |   5,231 |    n/a |    n/a |    n/a |            233.0 |         258 |             206.4 |           4 |                  n/a |                0 | sent 10,000                                                                                                               |
+| APNs: 100,000 tokens in one send                 | node-pushnotifications 6 |     202 |    n/a |    n/a |    n/a |          5,000.9 |       1,485 |           2,409.6 |           1 |                  n/a |                0 | error 100,000                                                                                                             |
+| APNs: 100,000 tokens in one send                 | @postles/push            |   8,186 |    n/a |    n/a |    n/a |            151.5 |         490 |             133.4 |           4 |                  n/a |                0 | sent 100,000                                                                                                              |
+| APNs: 20% dead tokens, 429 bursts                | node-pushnotifications 6 |   5,069 |    n/a |    n/a |    n/a |            248.5 |         312 |             227.7 |           1 |                  n/a |                0 | error 10,000; 0/10,000 correct                                                                                            |
+| APNs: 20% dead tokens, 429 bursts                | @postles/push            |   4,898 |    n/a |    n/a |    n/a |            242.8 |         262 |             210.9 |           4 |                  n/a |                0 | retryable 1,000, invalid_token 1,798, sent 7,202; 10,000/10,000 correct                                                   |
+| APNs: GOAWAY partway                             | node-pushnotifications 6 |   4,985 |    n/a |    n/a |    n/a |            256.2 |         312 |             231.6 |           1 |                  n/a |                0 | error 10,000; 0/10,000 correct                                                                                            |
+| APNs: GOAWAY partway                             | @postles/push            |   4,390 |    n/a |    n/a |    n/a |            276.7 |         270 |             299.1 |           8 |                  n/a |                0 | sent 9,272, retryable 728; 10,000/10,000 correct                                                                          |
+| APNs: Cold start (new client, first push)        | node-pushnotifications 6 |      12 |   84.4 |   84.4 |   84.4 |              n/a |          75 |              10.4 |           1 |                  n/a |                0 | sent 1                                                                                                                    |
+| APNs: Cold start (new client, first push)        | @postles/push            |      12 |   83.1 |   83.1 |   83.1 |              n/a |          75 |              12.8 |           1 |                  n/a |                0 | sent 1                                                                                                                    |
+| FCM: 1 push per call, 1 caller                   | node-pushnotifications 6 |      18 |   55.7 |   57.2 |   58.5 |          5,669.1 |          92 |              12.0 |         200 |                    2 |                0 | sent 200                                                                                                                  |
+| FCM: 1 push per call, 1 caller                   | @postles/push            |      19 |   51.7 |   52.4 |   52.7 |          1,672.6 |          78 |              10.6 |           1 |                    1 |                0 | sent 200                                                                                                                  |
+| FCM: 1 push per call, 50 callers                 | node-pushnotifications 6 |     329 |  147.0 |  197.4 |  280.1 |          3,264.2 |         180 |              52.3 |       5,000 |                    2 |                0 | sent 5,000                                                                                                                |
+| FCM: 1 push per call, 50 callers                 | @postles/push            |     886 |   54.1 |   60.5 |   78.5 |            327.0 |         147 |              15.2 |           1 |                    1 |                0 | sent 5,000                                                                                                                |
+| FCM: 10,000 tokens in one send                   | node-pushnotifications 6 |   3,445 |    n/a |    n/a |    n/a |            288.0 |         288 |              53.4 |          20 |                    1 |                0 | sent 10,000                                                                                                               |
+| FCM: 10,000 tokens in one send                   | @postles/push            |   5,016 |    n/a |    n/a |    n/a |            219.7 |         223 |              45.7 |           4 |                    1 |                0 | sent 10,000                                                                                                               |
+| FCM: 100,000 tokens in one send                  | node-pushnotifications 6 |   5,028 |    n/a |    n/a |    n/a |            237.4 |       1,603 |             184.3 |         200 |                    1 |                0 | sent 100,000                                                                                                              |
+| FCM: 100,000 tokens in one send                  | @postles/push            |   6,129 |    n/a |    n/a |    n/a |            157.5 |         478 |              33.2 |           4 |                    1 |                0 | sent 100,000                                                                                                              |
+| FCM: 20% dead tokens, 429 bursts                 | node-pushnotifications 6 |   3,869 |    n/a |    n/a |    n/a |            293.5 |         288 |              72.5 |          20 |                    1 |                0 | retryable 1,000, sent 7,210, invalid_token 1,790; 10,000/10,000 correct                                                   |
+| FCM: 20% dead tokens, 429 bursts                 | @postles/push            |   4,672 |    n/a |    n/a |    n/a |            236.4 |         227 |              49.7 |           4 |                    1 |                0 | retryable 1,000, invalid_token 1,801, sent 7,199; 10,000/10,000 correct                                                   |
+| FCM: GOAWAY partway                              | node-pushnotifications 6 |     n/a |    n/a |    n/a |    n/a |              n/a |         n/a |               n/a |          20 |                    1 |                0 | process exited with code 1: FirebaseMessagingSessionError: Error while making requests: GOAWAY - undefined, Error code: 0 |
+| FCM: GOAWAY partway                              | @postles/push            |   4,856 |    n/a |    n/a |    n/a |            233.2 |         226 |              45.4 |           8 |                    1 |                0 | sent 10,000; 10,000/10,000 correct                                                                                        |
+| FCM: Cold start (new client, first push)         | node-pushnotifications 6 |       5 |  211.9 |  211.9 |  211.9 |              n/a |          79 |              17.5 |           1 |                    1 |                0 | sent 1                                                                                                                    |
+| FCM: Cold start (new client, first push)         | @postles/push            |       7 |  147.7 |  147.7 |  147.7 |              n/a |          75 |              13.5 |           1 |                    1 |                0 | sent 1                                                                                                                    |
+| APNs + FCM: Mixed iOS and Android, 10,000 tokens | node-pushnotifications 6 |   4,696 |    n/a |    n/a |    n/a |            258.1 |         327 |             166.1 |          11 |                    1 |                0 | sent 10,000                                                                                                               |
+| APNs + FCM: Mixed iOS and Android, 10,000 tokens | @postles/push            |   4,776 |    n/a |    n/a |    n/a |            243.9 |         247 |              94.8 |           8 |                    1 |                0 | sent 10,000                                                                                                               |
+
+| Library                  | Import time ms (median of 5) | Install size MB | Packages installed |
+| ------------------------ | ---------------------------: | --------------: | -----------------: |
+| node-pushnotifications 6 |                        183.2 |           56.31 |                188 |
+| @postles/push            |                         21.9 |            0.47 |                  1 |
+
+What the numbers show:
+
+- **A 10,000-token APNs batch fails with the old library** (5,000 works). It opens a stream for every token at once on one connection; the server refuses streams beyond its 1,000 limit and, after 100 refusals, closes the connection (Node's default; Apple does not document its own limit). Every push in the batch comes back as an error. At 100,000 tokens it also needs 1.5 GB and 8 minutes to fail.
+- **The old library opens a new HTTP/2 connection for every FCM `send()` call**, because it builds a new Firebase app each time. With 50 callers that is 5,000 connections and a third of the throughput. It does not ask for a new OAuth token each time: Google's auth library reuses the token, so the fake server saw 2 token requests.
+- **A GOAWAY from FCM crashes the old library's process**: `firebase-admin` rejects a promise nobody handles. On APNs its batch had already failed for the stream limit above.
+- **Results.** `@postles/push` returned the right status for every push in the error scenarios and resent nothing. When every connection gets GOAWAY at once, pushes that were refused twice come back `retryable` rather than lost.
+- **Footprint.** One package and 0.5 MB against 188 packages and 56 MB; importing it takes 22 ms against 183 ms.
+
+The same messages produce these request differences (`.build/bench/compare.md` lists every field):
+
+| Platform | Difference                                                                                                                                      | Verdict                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| APNs     | The old library sends no `apns-push-type` header.                                                                                               | Bug in the old library; Apple requires it.                      |
+| APNs     | A background push goes out at `apns-priority: 10` with the old library, `5` with this one.                                                      | Bug in the old library; Apple requires 5 for background pushes. |
+| APNs     | The old library sets `apns-expiration` to 4 weeks when no TTL is given; this one sends none.                                                    | Intended: no TTL means the platform default.                    |
+| FCM      | The old library copies title and body into `android.notification`, `android.data` and an `apns` block; this one sends one `notification` block. | Intended.                                                       |
+| FCM      | The old library sets `android.priority: "high"` and a 4-week `android.ttl` by default; this one leaves both to FCM.                             | Intended: FCM's defaults are the same.                          |
+| FCM      | `android.priority` is `"normal"` from the old library and `"NORMAL"` from this one.                                                             | Intended: the FCM v1 API spells the enum in capitals.           |
+| FCM      | The old library adds `x-goog-api-client`, `x-firebase-client` and `access_token_auth` headers.                                                  | Intended: client telemetry only.                                |
+
+### Throughput target
+
+```sh
+pnpm bench:apns --sends 100000 --concurrency 1000 --max-connections 4
+pnpm bench:fcm --sends 100000 --concurrency 1000 --max-connections 8
+```
+
+Both scripts send one batch against a server that answers after `--delay` ms (default 50) and print sends a second, latency, CPU, connections and how busy each event loop was. To profile, run `pnpm bench:build` and then `node --cpu-prof .build/bench/apns.js` with the same flags.
+
+| Platform | `concurrency` | `maxConnections` | Sends/s | p50 ms | p99 ms | Client event loop busy |
+| -------- | ------------: | ---------------: | ------: | -----: | -----: | ---------------------: |
+| APNs     |           500 |                4 |   6,918 |     67 |    131 |                    85% |
+| APNs     |         1,000 |                1 |   7,818 |    116 |    234 |                    91% |
+| APNs     |         1,000 |                4 |   8,208 |    115 |    322 |                    97% |
+| FCM      |         1,000 |                4 |   6,059 |    159 |    239 |                    80% |
+| FCM      |         1,000 |                8 |   7,963 |    118 |    258 |                    97% |
+| FCM      |         1,000 |               12 |   8,309 |    109 |    284 |                   100% |
+
+The target of 10,000 sends a second in one process at 50 ms is missed by about 18% on this machine: both platforms top out near 8,200 because the client's event loop is saturated, not the network. APNs gets there on one connection with `concurrency: 1000`; FCM needs at least 8 connections, since 4 connections of 100 streams cap it near 6,000. A CPU profile of the APNs run puts 17% of the time in this library's code, 16% in `node:http2`, 12% in `AbortController`, event listeners and `async_hooks` set up per request, 9% in garbage collection and 7% in promise scheduling.
+
+### Soak
+
+```sh
+pnpm bench:soak --minutes 300
+```
+
+The `Soak` workflow runs this on demand, or when a pull request gets the `soak` label. It measures the most the runner can send, then sends at a tenth of that for the given time against both fake servers, with a 10x burst for 30 seconds every 15 minutes. Every minute it records heap after a forced garbage collection, RSS, open file descriptors and open sessions, uploads them as the `soak` artifact, and fails if the last 30 minutes average more than 10% above the first 30 for heap, descriptors or sessions.
+
 ## Development
 
 ```sh

@@ -1,0 +1,47 @@
+name: Soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to send for"
+        default: "300"
+      rate:
+        description: "Steady sends a second; 0 measures the most the runner holds and uses a tenth of it"
+        default: "0"
+  pull_request:
+    types: [labeled]
+
+jobs:
+  soak:
+    name: Soak
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'soak'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Soak
+        run: pnpm bench:soak --minutes "$MINUTES" --rate "$RATE"
+        env:
+          MINUTES: ${{ inputs.minutes || '300' }}
+          RATE: ${{ inputs.rate || '0' }}
+
+      - name: Upload the memory series
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak
+          path: .build/soak/
