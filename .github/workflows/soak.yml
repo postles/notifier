@@ -9,6 +9,9 @@ on:
       rate:
         description: "Steady sends a second; 0 measures the most the runner holds and uses a tenth of it"
         default: "0"
+      node-version:
+        description: "Node.js version"
+        default: "26.x"
   pull_request:
     types: [labeled]
 
@@ -25,10 +28,10 @@ jobs:
         with:
           run_install: false
 
-      - name: Use Node.js 24.x
+      - name: Use Node.js ${{ inputs.node-version || '26.x' }}
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version: ${{ inputs.node-version || '26.x' }}
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile

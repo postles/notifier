@@ -185,7 +185,7 @@ function runInDocker(): Results {
       `${cwd}:${cwd}`,
       "-w",
       cwd,
-      "node:24",
+      `node:${process.versions.node.split(".")[0]}`,
       "node",
       ".build/bench/compare/index.js",
       "--in-docker",
@@ -321,7 +321,7 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
-      `## Benchmark: @postles/push vs node-pushnotifications\n\n${table}\n`,
+      `## Benchmark on Node ${process.version}: @postles/push vs node-pushnotifications\n\n${table}\n`,
     )
   }
   console.log(table)
