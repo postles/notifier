@@ -239,3 +239,7 @@ The `Soak` workflow runs this on demand, or when a pull request gets the `soak` 
 pnpm install
 pnpm format:check && pnpm typecheck && pnpm test && pnpm build
 ```
+
+### Releasing
+
+Push a `vX.Y.Z` tag on `main` to publish that version through npm trusted publishing.
