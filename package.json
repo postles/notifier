@@ -1,6 +1,6 @@
 {
   "name": "@postles/push",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Typed push notifications for APNs, FCM, Web Push and ADM over node:http2, with no runtime dependencies.",
   "license": "MIT",
   "type": "module",
@@ -73,7 +73,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/postles/notifier.git"
+    "url": "git+https://github.com/postles/push.git"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
