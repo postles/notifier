@@ -2,7 +2,9 @@ import http2 from "node:http2"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { type Adapter } from "./adapter"
+import { createApnsAdapter } from "./apns/adapter"
 import { createClient, createPushClient } from "./client"
+import { PayloadTooLargeError } from "./errors"
 import { createFcmAdapter, type FcmAdapterOptions } from "./fcm/adapter"
 import { observe } from "./hooks"
 import { leaseAdapter } from "./pool"
@@ -14,7 +16,7 @@ import {
   type StreamHandler,
   startFakeHttp2Server,
 } from "./test/http2-server"
-import { type PushTarget } from "./types"
+import { type PushMessage, type PushTarget } from "./types"
 
 vi.mock("./hooks", { spy: true })
 
@@ -328,6 +330,54 @@ describe("createPushClient", () => {
       { status: "uncertain", reason: "timeout" },
       { status: "retryable", reason: "refused_stream" },
     ])
+  })
+
+  it("rejects only the iPhone when APNs refuses the message and still sends to Android", async () => {
+    const json = await serveJson(({ path }) =>
+      path === "/token"
+        ? { status: 200, body: { access_token: "t", expires_in: 3600 } }
+        : { status: 200, body: { name: "m" } },
+    )
+    server = json
+    const apnsConfig = {
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      key: testKeys.ec.pem,
+    }
+    const oversized = { data: { blob: "x".repeat(4200) } }
+    const longCollapseKey = { title: "Hi", collapseKey: "x".repeat(65) }
+    const cases: Array<[string | undefined, PushMessage, string]> = [
+      ["com.example.app", oversized, "payload_too_large"],
+      ["com.example.app", longCollapseKey, "invalid_message"],
+      [undefined, { title: "Hi" }, "invalid_message"],
+    ]
+
+    for (const [topic, message, reason] of cases) {
+      const client = createClient({
+        fcm: fcmAdapter(json),
+        apns: createApnsAdapter(
+          { ...apnsConfig, topic },
+          { origin: json.origin, connect: { ca: json.ca } },
+        ),
+      })
+      const targets = [fcm("android"), apns("abc123")]
+      const results = await client.send(targets, message)
+      await client.close()
+
+      expect(results).toMatchObject([
+        { status: "sent" },
+        { status: "rejected", reason, detail: expect.any(String) },
+      ])
+      if (reason === "payload_too_large") {
+        expect(results[1]?.cause).toBeInstanceOf(PayloadTooLargeError)
+        expect(results[1]?.cause).toMatchObject({
+          size: expect.any(Number),
+          limit: 4096,
+        })
+      }
+    }
+    const sends = json.received.filter(({ path }) => path !== "/token")
+    expect(sends).toHaveLength(3)
   })
 
   it("reports retryable with retryAfterSeconds when the FCM token endpoint answers 503", async () => {

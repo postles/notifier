@@ -13,7 +13,7 @@ export const ADM_ORIGIN = "https://api.amazon.com"
 const TOKEN_PATH = "/auth/O2/token"
 const SCOPE = "messaging:push"
 
-const SEND_HEADERS = {
+export const SEND_HEADERS = {
   "content-type": "application/json",
   accept: "application/json",
   "x-amzn-type-version": "com.amazon.device.messaging.ADMMessage@1.0",
@@ -45,8 +45,8 @@ export function createAdmAdapter(
     return readAccessToken(response, nowMs, refused)
   }
   const tokens = new TokenCache(fetchToken, now)
-  const refused = () =>
-    new CredentialError("adm", "clientSecret", "Amazon refused it")
+  const refused = (detail: string) =>
+    new CredentialError("adm", "clientSecret", `Amazon refused it (${detail})`)
 
   return {
     async send(target, message, { signal }) {
@@ -59,13 +59,13 @@ export function createAdmAdapter(
           signal,
         })
 
-      let token = await bearerToken(tokens)
-      if (token === undefined) return { status: "auth_error", target }
+      let token = await bearerToken(tokens, target)
+      if (typeof token !== "string") return token
       let response = await post(token)
       if (response.status === 401) {
         tokens.invalidate(token)
-        token = await bearerToken(tokens)
-        if (token === undefined) return { status: "auth_error", target }
+        token = await bearerToken(tokens, target)
+        if (typeof token !== "string") return token
         response = await post(token)
       }
       return toSendResult(response, {

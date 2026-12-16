@@ -3,7 +3,12 @@ import { performance } from "node:perf_hooks"
 import { type Adapter, type AdapterFactory } from "./adapter"
 import { createAdmAdapter } from "./adm/adapter"
 import { createApnsAdapter } from "./apns/adapter"
-import { TransportError } from "./errors"
+import {
+  ClientClosedError,
+  InvalidMessageError,
+  PayloadTooLargeError,
+  TransportError,
+} from "./errors"
 import { createFcmAdapter } from "./fcm/adapter"
 import { observe } from "./hooks"
 import { type AdapterLease, leaseAdapter } from "./pool"
@@ -83,7 +88,7 @@ export function createClient(
   let closed = false
 
   const assertOpen = () => {
-    if (closed) throw new Error("Push client is closed")
+    if (closed) throw new ClientClosedError()
   }
 
   const sendOne = async (
@@ -234,6 +239,18 @@ async function sendWith(
     return await adapter.send(target, message, { signal })
   } catch (error) {
     signal?.throwIfAborted()
+    if (error instanceof InvalidMessageError) {
+      return {
+        status: "rejected",
+        reason:
+          error instanceof PayloadTooLargeError
+            ? "payload_too_large"
+            : "invalid_message",
+        detail: error.message,
+        cause: error,
+        target,
+      }
+    }
     if (!(error instanceof TransportError)) throw error
     const { reason, retryAfterSeconds, written } = error
     return {

@@ -1,6 +1,6 @@
 import { type OutgoingHttpHeaders } from "node:http2"
 
-import { PayloadTooLargeError } from "../errors"
+import { InvalidMessageError, PayloadTooLargeError } from "../errors"
 import { MessageCache } from "../memo"
 import { compact, deepMerge, isPlainObject } from "../objects"
 import { type PushMessage, type RawPayload } from "../types"
@@ -56,7 +56,7 @@ function assertDeclarative(payload: RawPayload): void {
     !notification.title ||
     !notification.navigate
   ) {
-    throw new RangeError(
+    throw new InvalidMessageError(
       "Declarative Web Push needs notification.title and notification.navigate",
     )
   }
@@ -67,7 +67,7 @@ function buildHeaders(message: PushMessage): OutgoingHttpHeaders {
   const { web = {} } = message
   const topic = web.topic ?? message.collapseKey
   if (topic !== undefined && !TOPIC.test(topic)) {
-    throw new RangeError(
+    throw new InvalidMessageError(
       `Web Push topic must be URL-safe base64 of at most 32 characters, got "${topic}"`,
     )
   }

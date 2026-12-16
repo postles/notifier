@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { PayloadTooLargeError } from "../errors"
+import { InvalidMessageError, PayloadTooLargeError } from "../errors"
 import { apns } from "../targets"
 import { type PushMessage } from "../types"
 import {
@@ -83,13 +83,11 @@ describe("APNs headers", () => {
     })
     expect(headers("alert", { ttlSeconds: 0 })["apns-expiration"]).toBe("0")
     expect(() => headers("alert", { collapseKey: "x".repeat(65) })).toThrow(
-      RangeError,
+      InvalidMessageError,
     )
-    expect(resolvePushType(apns("t"), { title: "Hi" })).toBe("alert")
-    expect(resolvePushType(apns("t"), { data: { sync: true } })).toBe(
-      "background",
-    )
-    expect(resolvePushType(apns("t"), liveActivity)).toBe("liveactivity")
+    expect(resolvePushType({ title: "Hi" })).toBe("alert")
+    expect(resolvePushType({ data: { sync: true } })).toBe("background")
+    expect(resolvePushType(liveActivity)).toBe("liveactivity")
   })
 })
 

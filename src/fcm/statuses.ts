@@ -26,6 +26,7 @@ const BAD_TOKEN_MESSAGE =
 
 export interface FcmError {
   reason?: FcmReason
+  detail?: string
   statusByReason: Readonly<Record<FcmReason, SendStatus>>
 }
 
@@ -36,13 +37,14 @@ export function fcmError(body: PlainObject | undefined): FcmError {
   const code = details.find(
     (detail) => isPlainObject(detail) && detail["@type"] === FCM_ERROR_TYPE,
   )?.errorCode
-  const badToken =
-    typeof error.message === "string" && BAD_TOKEN_MESSAGE.test(error.message)
+  const detail = typeof error.message === "string" ? error.message : undefined
+  const badToken = detail !== undefined && BAD_TOKEN_MESSAGE.test(detail)
   return {
     reason:
       typeof code === "string" && Object.hasOwn(FCM_STATUS, code)
         ? (code as FcmReason)
         : undefined,
+    detail,
     statusByReason: badToken ? FCM_STATUS_FOR_BAD_TOKEN : FCM_STATUS,
   }
 }

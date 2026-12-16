@@ -60,7 +60,11 @@ export type SendStatus =
 export type TransportReason =
   "refused_stream" | "reset" | "timeout" | "connection_failed"
 
-export type ClientReason = "not_configured"
+export type ClientReason =
+  | "not_configured"
+  | "payload_too_large"
+  | "invalid_message"
+  | "credentials_refused"
 
 export type SendReason =
   | ApnsReason
@@ -75,6 +79,10 @@ export interface DeliveryResult {
   reason?: SendReason
   retryAfterSeconds?: number
   id?: string
+  /** The service's own error message, for logs; never match on it. */
+  detail?: string
+  /** The error behind a result the library produced itself, such as a `PayloadTooLargeError`. */
+  cause?: Error
   target: PushTarget
 }
 

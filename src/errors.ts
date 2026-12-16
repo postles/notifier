@@ -17,7 +17,12 @@ export class CredentialError extends Error {
   }
 }
 
-export class PayloadTooLargeError extends Error {
+/** A message one service refuses before it is sent; the send resolves `rejected` for that target. */
+export class InvalidMessageError extends Error {
+  override readonly name: string = "InvalidMessageError"
+}
+
+export class PayloadTooLargeError extends InvalidMessageError {
   override readonly name = "PayloadTooLargeError"
   readonly size: number
   readonly limit: number
@@ -45,5 +50,13 @@ export class TransportError extends Error {
     this.reason = reason
     this.written = options.written
     this.retryAfterSeconds = options.retryAfterSeconds
+  }
+}
+
+export class ClientClosedError extends Error {
+  override readonly name = "ClientClosedError"
+
+  constructor() {
+    super("Push client is closed")
   }
 }

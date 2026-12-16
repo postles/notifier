@@ -14,6 +14,7 @@ export interface ResultOptions<R extends SendReason> {
   nowMs: number
   id?: string
   reason?: R
+  detail?: string
   statusByReason: Readonly<Record<R, SendStatus>>
   statusByHttp?: StatusByHttp
 }
@@ -64,7 +65,7 @@ export function toSendResult<R extends SendReason>(
   response: Http2Response,
   options: ResultOptions<R>,
 ): DeliveryResult {
-  const { target, id, reason } = options
+  const { target, id, reason, detail } = options
   if (response.status >= 200 && response.status < 300)
     return { status: "sent", ...(id && { id }), target }
 
@@ -80,6 +81,7 @@ export function toSendResult<R extends SendReason>(
     ...(reason && { reason }),
     ...(retryAfter !== undefined && { retryAfterSeconds: retryAfter }),
     ...(id && { id }),
+    ...(detail && { detail }),
     target,
   }
 }
