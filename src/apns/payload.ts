@@ -1,6 +1,6 @@
 import { type OutgoingHttpHeaders } from "node:http2"
 
-import { PayloadTooLargeError } from "../errors"
+import { InvalidMessageError, PayloadTooLargeError } from "../errors"
 import { MessageCache } from "../memo"
 import { compact, deepMerge, type PlainObject } from "../objects"
 import { type PushMessage } from "../types"
@@ -43,7 +43,7 @@ export function encodeRequest(
   defaultTopic: string | undefined,
   nowMs: number,
 ): ApnsRequest {
-  const pushType = resolvePushType(target, message)
+  const pushType = resolvePushType(message, target.pushType)
   const second = Math.floor(nowMs / 1000)
   return requests.get(
     message,
@@ -66,10 +66,10 @@ export interface HeaderOptions {
 }
 
 export function resolvePushType(
-  target: ApnsTarget,
   message: PushMessage,
+  pushType?: ApnsPushType,
 ): ApnsPushType {
-  if (target.pushType) return target.pushType
+  if (pushType) return pushType
   if (message.apns?.liveActivity) return "liveactivity"
   const visible =
     message.title ??
@@ -82,12 +82,27 @@ export function resolvePushType(
 
 export function buildHeaders(options: HeaderOptions): OutgoingHttpHeaders {
   const { pushType, message } = options
-  const headers: OutgoingHttpHeaders = {
-    "apns-push-type": pushType,
+  if (message.collapseKey !== undefined && !isCollapseId(message.collapseKey)) {
+    throw new InvalidMessageError(
+      `APNs collapse id must be at most ${MAX_COLLAPSE_ID_BYTES} bytes`,
+    )
+  }
+  return {
     "apns-topic": topicFor(
       pushType,
       options.target.topic ?? options.defaultTopic,
     ),
+    ...deliveryHeaders(pushType, message, options.nowMs),
+  }
+}
+
+export function deliveryHeaders(
+  pushType: ApnsPushType,
+  message: PushMessage,
+  nowMs: number,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    "apns-push-type": pushType,
     "apns-priority":
       pushType === "background" || message.priority === "normal" ? "5" : "10",
   }
@@ -95,29 +110,29 @@ export function buildHeaders(options: HeaderOptions): OutgoingHttpHeaders {
     headers["apns-expiration"] =
       message.ttlSeconds === 0
         ? "0"
-        : String(Math.floor(options.nowMs / 1000) + message.ttlSeconds)
+        : String(Math.floor(nowMs / 1000) + message.ttlSeconds)
   }
-  if (message.collapseKey !== undefined) {
-    if (Buffer.byteLength(message.collapseKey) > MAX_COLLAPSE_ID_BYTES) {
-      throw new RangeError(
-        `APNs collapse id must be at most ${MAX_COLLAPSE_ID_BYTES} bytes`,
-      )
-    }
+  if (message.collapseKey !== undefined && isCollapseId(message.collapseKey)) {
     headers["apns-collapse-id"] = message.collapseKey
   }
   return headers
+}
+
+function isCollapseId(collapseKey: string): boolean {
+  return Buffer.byteLength(collapseKey) <= MAX_COLLAPSE_ID_BYTES
 }
 
 export function buildPayload(
   pushType: ApnsPushType,
   message: PushMessage,
   nowMs: number,
+  data = message.data,
 ): ApnsPayload {
   const overrides = message.apns ?? {}
   const activity =
     pushType === "liveactivity" ? overrides.liveActivity : undefined
   if (pushType === "liveactivity" && !activity) {
-    throw new TypeError(
+    throw new InvalidMessageError(
       "The liveactivity push type needs message.apns.liveActivity",
     )
   }
@@ -141,7 +156,7 @@ export function buildPayload(
     }),
     ...(activity && liveActivityFields(activity, nowMs)),
   }
-  return deepMerge({ ...message.data, aps }, overrides.raw ?? {})
+  return deepMerge({ ...data, aps }, overrides.raw ?? {})
 }
 
 export function encodePayload(
@@ -157,7 +172,9 @@ export function encodePayload(
 
 function topicFor(pushType: ApnsPushType, topic: string | undefined): string {
   if (!topic) {
-    throw new TypeError("APNs needs a topic: set it in the config or target")
+    throw new InvalidMessageError(
+      "APNs needs a topic: set it in the config or target",
+    )
   }
   const suffix = TOPIC_SUFFIXES[pushType]
   return topic.endsWith(suffix) ? topic : topic + suffix

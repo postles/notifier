@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest"
 
 import { type Adapter } from "../adapter"
+import { encodeRequest } from "../apns/payload"
 import { CredentialError } from "../errors"
-import { fcm } from "../targets"
+import { apns, fcm } from "../targets"
 import {
   type JsonReply as Reply,
   type JsonServer,
@@ -21,6 +22,7 @@ const config = {
   privateKey: testKeys.rsa.escapedPem,
 }
 const target = fcm("device-1")
+const NOW_MS = 1_700_000_000_000
 
 let server: JsonServer | undefined
 let adapter: Adapter<FcmTarget> | undefined
@@ -117,15 +119,25 @@ describe("createFcmAdapter", () => {
     })
   })
 
-  it("reports auth_error when Google refuses the account and throws CredentialError for a malformed one", async () => {
-    const { adapter } = await startFcm(() => ({
+  it("reports credentials_refused with Google's error and no key material, and throws CredentialError for a malformed key", async () => {
+    const { adapter, received } = await startFcm(() => ({
       status: 400,
       body: { error: "invalid_grant", error_description: "Invalid JWT" },
     }))
 
     const result = await adapter.send(target, { title: "Hi" }, {})
 
-    expect(result).toEqual({ status: "auth_error", target })
+    expect(result).toMatchObject({
+      status: "auth_error",
+      reason: "credentials_refused",
+      detail: expect.stringContaining("invalid_grant: Invalid JWT"),
+      cause: expect.any(CredentialError),
+    })
+    const assertion = new URLSearchParams(received[0]?.body).get("assertion")
+    for (const secret of [assertion, testKeys.rsa.pem.split("\n")[1]]) {
+      expect(secret).toBeTruthy()
+      expect(result.detail).not.toContain(secret)
+    }
     expect(() =>
       createFcmAdapter({ ...config, privateKey: "not a key" }),
     ).toThrow(CredentialError)
@@ -176,8 +188,16 @@ describe("createFcmAdapter", () => {
       ok: { status: "sent", id: "projects/demo-project/messages/1" },
       unregistered: { status: "invalid_token", reason: "UNREGISTERED" },
       mismatch: { status: "invalid_token", reason: "SENDER_ID_MISMATCH" },
-      badToken: { status: "invalid_token", reason: "INVALID_ARGUMENT" },
-      badPayload: { status: "rejected", reason: "INVALID_ARGUMENT" },
+      badToken: {
+        status: "invalid_token",
+        reason: "INVALID_ARGUMENT",
+        detail: "The registration token is not a valid FCM registration token",
+      },
+      badPayload: {
+        status: "rejected",
+        reason: "INVALID_ARGUMENT",
+        detail: "Invalid value at 'message.android.ttl'",
+      },
       quota: {
         status: "retryable",
         reason: "QUOTA_EXCEEDED",
@@ -195,10 +215,12 @@ describe("createFcmAdapter", () => {
   })
 
   it("maps shared fields for notification delivery and moves them into data for data-only delivery", async () => {
-    const { adapter, received } = await startFcm(({ path }) =>
-      path === "/token"
-        ? { status: 200, body: { access_token: "t", expires_in: 3600 } }
-        : { status: 200, body: { name: "m" } },
+    const { adapter, received } = await startFcm(
+      ({ path }) =>
+        path === "/token"
+          ? { status: 200, body: { access_token: "t", expires_in: 3600 } }
+          : { status: 200, body: { name: "m" } },
+      { now: () => NOW_MS },
     )
     const message: PushMessage = {
       title: "Your order shipped",
@@ -229,6 +251,25 @@ describe("createFcmAdapter", () => {
     )
 
     const [notification, dataOnly] = sends(received).map(sentMessage)
+    const apnsBlock = {
+      headers: {
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-expiration": "1700003600",
+        "apns-collapse-id": "order-42",
+      },
+      payload: {
+        aps: {
+          alert: {
+            title: "Your order shipped",
+            body: "It arrives on Thursday",
+          },
+          badge: 2,
+          sound: "default",
+          category: "orders",
+        },
+      },
+    }
     expect(notification).toEqual({
       token: "device-1",
       notification: {
@@ -250,6 +291,7 @@ describe("createFcmAdapter", () => {
         },
       },
       webpush: { headers: { Urgency: "high" } },
+      apns: apnsBlock,
     })
     expect(dataOnly).toEqual({
       token: "device-1",
@@ -267,6 +309,7 @@ describe("createFcmAdapter", () => {
         url: "/orders/42",
       },
       android: { collapse_key: "order-42", priority: "HIGH", ttl: "3600s" },
+      apns: apnsBlock,
     })
   })
 
@@ -314,14 +357,14 @@ describe("encodeBody", () => {
 
     for (const message of messages) {
       for (const token of tokens) {
-        expect(encodeBody(token, message)).toBe(
-          JSON.stringify({ message: buildPayload(token, message) }),
+        expect(encodeBody(token, message, NOW_MS)).toBe(
+          JSON.stringify({ message: buildPayload(token, message, NOW_MS) }),
         )
       }
     }
-    expect(JSON.parse(encodeBody("device-1", rawToken)).message.token).toBe(
-      "raw",
-    )
+    expect(
+      JSON.parse(encodeBody("device-1", rawToken, NOW_MS)).message.token,
+    ).toBe("raw")
   })
 
   it("builds once per message", () => {
@@ -334,8 +377,60 @@ describe("encodeBody", () => {
       },
     }
 
-    for (let i = 0; i < 1000; i++) encodeBody(`device-${i}`, message)
+    for (let i = 0; i < 1000; i++) encodeBody(`device-${i}`, message, NOW_MS)
 
     expect(builds).toBe(1)
+  })
+
+  it("defaults android.priority to HIGH and sends NORMAL for normal priority", () => {
+    const priority = (message: PushMessage) =>
+      buildPayload("t", message, NOW_MS).android
+
+    expect(priority({ data: { sync: true } })).toEqual({ priority: "HIGH" })
+    expect(priority({ priority: "normal" })).toEqual({ priority: "NORMAL" })
+  })
+
+  it("sends the aps of a direct APNs send in both delivery modes, and a silent push as background", () => {
+    const message: PushMessage = {
+      title: "Your order shipped",
+      body: "It arrives on Thursday",
+      data: { orderId: "42" },
+      badge: 2,
+      sound: "default",
+      threadId: "orders",
+      category: "orders",
+      collapseKey: "order-42",
+      ttlSeconds: 3600,
+      priority: "high",
+      apns: {
+        subtitle: "Order 42",
+        interruptionLevel: "time-sensitive",
+        relevanceScore: 0.5,
+        mutableContent: true,
+        contentAvailable: true,
+        targetContentId: "order-42",
+      },
+    }
+    const direct = encodeRequest(apns("t"), message, "com.example.app", NOW_MS)
+    const fcmApns = (fcmMessage: PushMessage) =>
+      buildPayload("t", fcmMessage, NOW_MS).apns as {
+        headers: Record<string, string>
+        payload: Record<string, unknown>
+      }
+
+    for (const delivery of ["notification", "data-only"] as const) {
+      const { headers, payload } = fcmApns({ ...message, fcm: { delivery } })
+      expect(payload).toEqual({ aps: JSON.parse(direct.body).aps })
+      expect(headers).toEqual({
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-expiration": "1700003600",
+        "apns-collapse-id": "order-42",
+      })
+    }
+    expect(fcmApns({ data: { sync: true } })).toEqual({
+      headers: { "apns-push-type": "background", "apns-priority": "5" },
+      payload: { aps: { "content-available": 1 } },
+    })
   })
 })

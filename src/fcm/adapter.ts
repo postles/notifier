@@ -16,6 +16,10 @@ const SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 const GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 const ASSERTION_LIFETIME_SECONDS = 3600
 
+export const SEND_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+}
+
 export interface FcmAdapterOptions extends AdapterOptions {
   tokenUrl?: string
 }
@@ -58,30 +62,32 @@ export function createFcmAdapter(
     return readAccessToken(response, nowMs, refused)
   }
   const tokens = new TokenCache(fetchToken, now)
-  const refused = () =>
-    new CredentialError("fcm", "privateKey", "Google refused the account")
+  const refused = (detail: string) =>
+    new CredentialError(
+      "fcm",
+      "privateKey",
+      `Google refused the account (${detail})`,
+    )
 
   return {
     async send(target, message, { signal }) {
-      const accessToken = await bearerToken(tokens)
-      if (accessToken === undefined) return { status: "auth_error", target }
+      const accessToken = await bearerToken(tokens, target)
+      if (typeof accessToken !== "string") return accessToken
 
       const response = await http.request(url, {
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        body: encodeBody(target.token, message),
+        headers: { ...SEND_HEADERS, authorization: `Bearer ${accessToken}` },
+        body: encodeBody(target.token, message, now()),
         signal,
       })
       const body = parseJson(response.body)
-      const { reason, statusByReason } = fcmError(body)
+      const { reason, detail, statusByReason } = fcmError(body)
       if (response.status === 401 && !reason) tokens.invalidate(accessToken)
       return toSendResult(response, {
         target,
         nowMs: now(),
         id: typeof body?.name === "string" ? body.name : undefined,
         reason,
+        detail,
         statusByReason,
       })
     },
