@@ -2,7 +2,13 @@
 
 Typed push notifications for APNs, FCM HTTP v1, Web Push and Amazon ADM. It talks to each service directly over `node:http2` and signs tokens with `node:crypto`, so it has no runtime dependencies.
 
+## Install
+
 Requires Node 24 or later.
+
+```sh
+npm install @postles/push
+```
 
 ## Usage
 

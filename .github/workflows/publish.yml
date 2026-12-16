@@ -1,6 +1,5 @@
 name: Publish
 
-# TODO: the publish target (public npm or private registry) is undecided; set PUBLISH_ENABLED once it is.
 on:
   workflow_dispatch:
     inputs:
