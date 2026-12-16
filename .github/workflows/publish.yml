@@ -1,11 +1,9 @@
 name: Publish
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to publish, without the leading v"
-        required: true
+  push:
+    tags:
+      - "v*.*.*"
 
 jobs:
   publish:
@@ -14,7 +12,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    if: github.repository_owner == 'postles' && vars.PUBLISH_ENABLED == 'true'
+    if: github.repository_owner == 'postles'
     steps:
       - uses: actions/checkout@v4
 
@@ -31,9 +29,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Set version
-        run: pnpm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version
+      - name: Ensure npm supports trusted publishing
+        run: |
+          npm_version="$(npm --version)"
+          if [ "$(printf '%s\n' "$npm_version" "11.5.1" | sort -V | head -n1)" != "11.5.1" ]; then
+            npm install --global npm@^11.5.1
+          fi
 
-      - run: pnpm publish --no-git-checks --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Set version
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
+      - run: pnpm build
+
+      - run: npm publish --ignore-scripts
